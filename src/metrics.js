@@ -13,6 +13,7 @@ let timer = null;
 function resetState() {
   state = {
     requests: { GET: 0, PUT: 0, POST: 0, DELETE: 0 },
+    responses: { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0 },
     authAttempts: { success: 0, failure: 0 },
     activeUsers: new Map(),
     pizzasSold: 0,
@@ -30,6 +31,8 @@ function requestTracker(req, res, next) {
 
   const start = process.hrtime.bigint();
   res.on('finish', () => {
+    const statusClass = `${Math.floor(res.statusCode / 100)}xx`;
+    state.responses[statusClass] = (state.responses[statusClass] ?? 0) + 1;
     const latencyMs = Number(process.hrtime.bigint() - start) / 1e6;
     const endpoint = endpointOf(req, res);
     const key = `${method} ${endpoint}`;
@@ -108,6 +111,11 @@ function buildMetrics(now = Date.now()) {
       'http_requests',
       undefined,
       Object.entries(state.requests).map(([method, count]) => point(count, false, { method }))
+    ),
+    sum(
+      'http_responses',
+      undefined,
+      Object.entries(state.responses).map(([status, count]) => point(count, false, { status }))
     ),
     gauge('active_users', undefined, [gaugePoint(activeUserCount(now), false)]),
     sum(

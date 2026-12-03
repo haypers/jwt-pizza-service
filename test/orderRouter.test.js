@@ -565,3 +565,44 @@ describe('POST /', () => {
     expect(json).toHaveBeenCalledWith();
   });
 });
+
+describe('chaos injection', () => {
+  const orderBody = { franchiseId: 1, storeId: 1, items: [{ menuId: 1, description: 'Veggie', price: 0.05 }] };
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await request(app).put('/chaos/false').set(authHeader(validToken(admin)));
+  });
+
+  test('requires authentication to toggle', async () => {
+    const res = await request(app).put('/chaos/true');
+    expect(res.status).toBe(401);
+  });
+
+  test('non-admin cannot enable chaos', async () => {
+    DB.isLoggedIn.mockResolvedValue(true);
+    const res = await request(app).put('/chaos/true').set(authHeader(validToken(diner)));
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ chaos: false });
+  });
+
+  test('admin can enable and disable chaos', async () => {
+    DB.isLoggedIn.mockResolvedValue(true);
+    const token = validToken(admin);
+    let res = await request(app).put('/chaos/true').set(authHeader(token));
+    expect(res.body).toEqual({ chaos: true });
+    res = await request(app).put('/chaos/false').set(authHeader(token));
+    expect(res.body).toEqual({ chaos: false });
+  });
+
+  test('when enabled, order creation randomly fails with 500 before reaching the database', async () => {
+    DB.isLoggedIn.mockResolvedValue(true);
+    DB.addDinerOrder.mockClear();
+    await request(app).put('/chaos/true').set(authHeader(validToken(admin)));
+    jest.spyOn(Math, 'random').mockReturnValue(0.1);
+    const res = await request(app).post('/').set(authHeader(validToken(diner))).send(orderBody);
+    expect(res.status).toBe(500);
+    expect(res.body.message).toBe('Chaos monkey');
+    expect(DB.addDinerOrder).not.toHaveBeenCalled();
+  });
+});

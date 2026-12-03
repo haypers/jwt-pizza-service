@@ -68,6 +68,11 @@ describe('requestTracker', () => {
     expect(pointWith(requests, { method: 'POST' }).asInt).toBe(0);
     expect(pointWith(requests, { method: 'DELETE' }).asInt).toBe(1);
 
+    const responses = findMetric(payload, 'http_responses');
+    expect(pointWith(responses, { status: '2xx' }).asInt).toBe(3);
+    expect(pointWith(responses, { status: '4xx' }).asInt).toBe(1);
+    expect(pointWith(responses, { status: '5xx' }).asInt).toBe(0);
+
     const latency = findMetric(payload, 'service_latency');
     const latencyCount = findMetric(payload, 'service_latency_count');
     expect(latency.unit).toBe('ms');
