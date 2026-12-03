@@ -19,6 +19,7 @@ jest.mock('../src/database/database.js', () => ({
 const { DB, Role } = require('../src/database/database.js');
 const { setAuthUser } = require('../src/routes/authRouter.js');
 const orderRouter = require('../src/routes/orderRouter.js');
+const logger = require('../src/logger.js');
 
 const originalFetch = global.fetch;
 
@@ -53,6 +54,7 @@ beforeEach(() => {
 
 afterEach(() => {
   global.fetch = originalFetch;
+  jest.restoreAllMocks();
 });
 
 function validToken(user) {
@@ -509,6 +511,7 @@ describe('POST /', () => {
     const token = validToken(diner);
     const err = new Error('factory unreachable');
     err.statusCode = 502;
+    const factoryLogger = jest.spyOn(logger, 'factoryLogger');
     DB.isLoggedIn.mockResolvedValue(true);
     DB.addDinerOrder.mockResolvedValue(savedOrder);
     global.fetch = jest.fn().mockRejectedValue(err);
@@ -517,6 +520,11 @@ describe('POST /', () => {
 
     expect(res.status).toBe(502);
     expect(res.body).toEqual({ message: 'factory unreachable' });
+    expect(factoryLogger).toHaveBeenCalledWith(
+      { diner: { id: diner.id, name: diner.name, email: diner.email }, order: savedOrder },
+      { error: 'factory unreachable' },
+      502
+    );
     await expectSettled(DB.addDinerOrder, { resolved: savedOrder });
     const [user, body] = DB.addDinerOrder.mock.calls[0];
     expectAuthenticatedUser(user, diner);
@@ -540,6 +548,7 @@ describe('POST /', () => {
     const token = validToken(diner);
     const err = new Error('factory body unreadable');
     err.statusCode = 502;
+    const factoryLogger = jest.spyOn(logger, 'factoryLogger');
     DB.isLoggedIn.mockResolvedValue(true);
     DB.addDinerOrder.mockResolvedValue(savedOrder);
     const json = jest.fn().mockRejectedValue(err);
@@ -549,6 +558,11 @@ describe('POST /', () => {
 
     expect(res.status).toBe(502);
     expect(res.body).toEqual({ message: 'factory body unreadable' });
+    expect(factoryLogger).toHaveBeenCalledWith(
+      { diner: { id: diner.id, name: diner.name, email: diner.email }, order: savedOrder },
+      { error: 'factory body unreadable' },
+      502
+    );
     await expectSettled(DB.addDinerOrder, { resolved: savedOrder });
     const [user, body] = DB.addDinerOrder.mock.calls[0];
     expectAuthenticatedUser(user, diner);

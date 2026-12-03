@@ -125,7 +125,9 @@ orderRouter.post(
       });
       j = await r.json();
     } catch (err) {
+      const statusCode = err.statusCode ?? 500;
       metrics.pizzaPurchase(false, Date.now() - start, items.length, price);
+      logger.factoryLogger(factoryReqBody, { error: err.message }, statusCode);
       throw err;
     }
     metrics.pizzaPurchase(r.ok, Date.now() - start, items.length, price);
