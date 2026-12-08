@@ -152,14 +152,25 @@ describe('query', () => {
 describe('connections', () => {
   test('releaseConnection uses pool release when present and ignores a missing connection', () => {
     const release = jest.fn();
-    DB.releaseConnection({ release });
+    DB.releaseConnection({ release, connection: { release: jest.fn() } });
     expect(release).toHaveBeenCalledTimes(1);
     expect(() => DB.releaseConnection(null)).not.toThrow();
+  });
+
+  test('releaseConnection ends standalone mysql2 connections that have a non-pooled release', () => {
+    const end = jest.fn();
+    const release = jest.fn(() => {
+      throw new Error('this.connection.release is not a function');
+    });
+    DB.releaseConnection({ release, connection: {}, end });
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
   });
 
   test('initializeDatabase creates a pool when mysql.createPool exists', async () => {
     const pooled = createFakeConnection();
     pooled.release = jest.fn();
+    pooled.connection = { release: jest.fn() };
     const pool = { getConnection: jest.fn(async () => pooled) };
     mysql.createPool = jest.fn(() => pool);
     const connection = connectionForInit(true);

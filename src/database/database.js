@@ -438,11 +438,16 @@ class DB {
     if (!connection) {
       return;
     }
-    if (typeof connection.release === 'function') {
+    // mysql2/promise always defines Connection.release(), but it only works for
+    // pooled connections whose inner core connection also has release().
+    const inner = connection.connection;
+    if (typeof connection.release === 'function' && inner && typeof inner.release === 'function') {
       connection.release();
       return;
     }
-    connection.end();
+    if (typeof connection.end === 'function') {
+      connection.end();
+    }
   }
 
   async getConnection() {
