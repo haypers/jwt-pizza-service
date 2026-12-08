@@ -5,9 +5,10 @@ const { StatusCodeError } = require('../endpointHelper.js');
 const { Role } = require('../model/model.js');
 const dbModel = require('./dbModel.js');
 const logger = require('../logger.js');
-const { pageLimit } = require('../security.js');
+const { pageLimit, normalizeEmail, BCRYPT_COST, MAX_ORDER_ITEMS } = require('../security.js');
 
-const DUMMY_PASSWORD_HASH = '$2b$10$C6UzMDM.H6dfI/f/IKcEeOQ7sz0iNqXqNqXqNqXqNqXqNqXqNqXqN';
+// Cost 12 dummy so missing-user compares take the same time as real hashes.
+const DUMMY_PASSWORD_HASH = '$2b$12$2e/L6CKF28R5EO7ZlLBtnODhtbieIDqQLFsDODCgfAd1y8eomlVFG';
 const ID_LOOKUP = {
   menu: new Set(['id']),
   franchise: new Set(['id', 'name']),
@@ -23,7 +24,7 @@ class DB {
       const rows = await this.query(connection, `SELECT * FROM menu`);
       return rows;
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -33,21 +34,22 @@ class DB {
       const addResult = await this.query(connection, `INSERT INTO menu (title, description, image, price) VALUES (?, ?, ?, ?)`, [item.title, item.description, item.image, item.price]);
       return { ...item, id: addResult.insertId };
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
   async addUser(user) {
     const connection = await this.getConnection();
     try {
-      const existing = await this.query(connection, `SELECT id FROM user WHERE email=?`, [user.email]);
+      const email = normalizeEmail(user.email);
+      const existing = await this.query(connection, `SELECT id FROM user WHERE email=?`, [email]);
       if (existing.length > 0) {
         throw new StatusCodeError('email already registered', 409);
       }
 
-      const hashedPassword = await bcrypt.hash(user.password, 10);
+      const hashedPassword = await bcrypt.hash(user.password, BCRYPT_COST);
 
-      const userResult = await this.query(connection, `INSERT INTO user (name, email, password) VALUES (?, ?, ?)`, [user.name, user.email, hashedPassword]);
+      const userResult = await this.query(connection, `INSERT INTO user (name, email, password) VALUES (?, ?, ?)`, [user.name, email, hashedPassword]);
       const userId = userResult.insertId;
       for (const role of user.roles) {
         switch (role.role) {
@@ -62,16 +64,21 @@ class DB {
           }
         }
       }
-      return { ...user, id: userId, password: undefined };
+      return { ...user, id: userId, email, password: undefined };
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        throw new StatusCodeError('email already registered', 409);
+      }
+      throw err;
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
   async getUser(email, password) {
     const connection = await this.getConnection();
     try {
-      const userResult = await this.query(connection, `SELECT * FROM user WHERE email=?`, [email]);
+      const userResult = await this.query(connection, `SELECT * FROM user WHERE email=?`, [normalizeEmail(email)]);
       const user = userResult[0];
       const hash = user?.password ?? DUMMY_PASSWORD_HASH;
       const matches = Boolean(password) && (await bcrypt.compare(password, hash));
@@ -81,7 +88,7 @@ class DB {
 
       return this.withRoles(connection, user);
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -95,7 +102,7 @@ class DB {
       }
       return this.withRoles(connection, user);
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -114,11 +121,11 @@ class DB {
       const params = [];
       if (password) {
         assignments.push('password=?');
-        params.push(await bcrypt.hash(password, 10));
+        params.push(await bcrypt.hash(password, BCRYPT_COST));
       }
       if (email) {
         assignments.push('email=?');
-        params.push(email);
+        params.push(normalizeEmail(email));
       }
       if (name) {
         assignments.push('name=?');
@@ -131,8 +138,13 @@ class DB {
       if (password) {
         await this.query(connection, `DELETE FROM auth WHERE userId=?`, [userId]);
       }
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        throw new StatusCodeError('email already registered', 409);
+      }
+      throw err;
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
     return this.getUserById(userId);
   }
@@ -160,7 +172,7 @@ class DB {
 
       return { users, more };
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -171,7 +183,7 @@ class DB {
       await this.query(connection, `DELETE FROM userRole WHERE userId=?`, [userId]);
       await this.query(connection, `DELETE FROM user WHERE id=?`, [userId]);
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -181,7 +193,7 @@ class DB {
     try {
       await this.query(connection, `INSERT INTO auth (token, userId) VALUES (?, ?) ON DUPLICATE KEY UPDATE token=token`, [token, userId]);
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -192,7 +204,7 @@ class DB {
       const authResult = await this.query(connection, `SELECT userId FROM auth WHERE token=?`, [token]);
       return authResult.length > 0;
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -202,7 +214,7 @@ class DB {
     try {
       await this.query(connection, `DELETE FROM auth WHERE token=?`, [token]);
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -218,7 +230,7 @@ class DB {
       }
       return { dinerId: user.id, orders: orders, page };
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -229,14 +241,27 @@ class DB {
       if (items.length === 0) {
         throw new StatusCodeError('order requires items', 400);
       }
+      if (items.length > MAX_ORDER_ITEMS) {
+        throw new StatusCodeError('order has too many items', 400);
+      }
 
-      const orderResult = await this.query(connection, `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())`, [user.id, order.franchiseId, order.storeId]);
+      const franchiseId = Number(order.franchiseId);
+      const storeId = Number(order.storeId);
+      if (!Number.isInteger(franchiseId) || franchiseId < 1 || !Number.isInteger(storeId) || storeId < 1) {
+        throw new StatusCodeError('unknown store', 400);
+      }
+      const storeRows = await this.query(connection, `SELECT id FROM store WHERE id=? AND franchiseId=?`, [storeId, franchiseId]);
+      if (storeRows.length === 0) {
+        throw new StatusCodeError('unknown store', 400);
+      }
+
+      const orderResult = await this.query(connection, `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())`, [user.id, franchiseId, storeId]);
       const orderId = orderResult.insertId;
       const pricedItems = [];
       for (const item of items) {
         const menuRows = await this.query(connection, `SELECT id, description, price FROM menu WHERE id=?`, [item.menuId]);
         if (menuRows.length === 0) {
-          throw new Error('No ID found');
+          throw new StatusCodeError('unknown menu item', 400);
         }
         const menuItem = menuRows[0];
         const price = Number(menuItem.price);
@@ -246,7 +271,7 @@ class DB {
       }
       return { ...order, items: pricedItems, id: orderId };
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -271,7 +296,7 @@ class DB {
 
       return franchise;
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -281,7 +306,7 @@ class DB {
       await connection.beginTransaction();
       try {
         await this.query(connection, `DELETE FROM store WHERE franchiseId=?`, [franchiseId]);
-        await this.query(connection, `DELETE FROM userRole WHERE objectId=?`, [franchiseId]);
+        await this.query(connection, `DELETE FROM userRole WHERE objectId=? AND role=?`, [franchiseId, Role.Franchisee]);
         await this.query(connection, `DELETE FROM franchise WHERE id=?`, [franchiseId]);
         await connection.commit();
       } catch {
@@ -289,7 +314,7 @@ class DB {
         throw new StatusCodeError('unable to delete franchise', 500);
       }
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -316,7 +341,7 @@ class DB {
       }
       return [franchises, more];
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -339,7 +364,7 @@ class DB {
       }
       return franchises;
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -352,7 +377,7 @@ class DB {
 
       return franchise;
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -362,7 +387,7 @@ class DB {
       const insertResult = await this.query(connection, `INSERT INTO store (franchiseId, name) VALUES (?, ?)`, [franchiseId, store.name]);
       return { id: insertResult.insertId, franchiseId, name: store.name };
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -371,7 +396,7 @@ class DB {
     try {
       await this.query(connection, `DELETE FROM store WHERE franchiseId=? AND id=?`, [franchiseId, storeId]);
     } finally {
-      connection.end();
+      this.releaseConnection(connection);
     }
   }
 
@@ -409,9 +434,22 @@ class DB {
     throw new Error('No ID found');
   }
 
+  releaseConnection(connection) {
+    if (!connection) {
+      return;
+    }
+    if (typeof connection.release === 'function') {
+      connection.release();
+      return;
+    }
+    connection.end();
+  }
+
   async getConnection() {
-    // Make sure the database is initialized before trying to get a connection.
     await this.initialized;
+    if (this.pool) {
+      return this.pool.getConnection();
+    }
     return this._getConnection();
   }
 
@@ -447,12 +485,26 @@ class DB {
           await connection.query(statement);
         }
 
-        if (!dbExists) {
+        if (!dbExists && config.seedDefaultAdmin !== false) {
           const defaultAdmin = { name: '常用名字', email: 'a@jwt.com', password: 'admin', roles: [{ role: Role.Admin }] };
           this.addUser(defaultAdmin);
         }
       } finally {
-        connection.end();
+        this.releaseConnection(connection);
+      }
+
+      if (typeof mysql.createPool === 'function') {
+        this.pool = mysql.createPool({
+          host: config.db.connection.host,
+          user: config.db.connection.user,
+          password: config.db.connection.password,
+          database: config.db.connection.database,
+          connectTimeout: config.db.connection.connectTimeout,
+          decimalNumbers: true,
+          waitForConnections: true,
+          connectionLimit: 10,
+          queueLimit: 50,
+        });
       }
     } catch (err) {
       console.error(JSON.stringify({ message: 'Error initializing database', exception: err.message, host: config.db.connection.host }));

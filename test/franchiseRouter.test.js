@@ -16,6 +16,7 @@ jest.mock('../src/database/database.js', () => ({
     isLoggedIn: jest.fn(),
     loginUser: jest.fn(),
     logoutUser: jest.fn(),
+    getUserById: jest.fn(),
   },
 }));
 
@@ -73,6 +74,12 @@ function bearer(token) {
 function login(user) {
   const token = signUser(user);
   DB.isLoggedIn.mockResolvedValue(true);
+  DB.getUserById.mockResolvedValue({
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    roles: user.roles,
+  });
   return token;
 }
 
@@ -84,14 +91,18 @@ function rejection(message, statusCode) {
   return error;
 }
 
-function expectSameAuthUser(actualUser, token) {
-  const verified = jwt.verify(token, config.jwtSecret);
+function expectSameAuthUser(actualUser, user) {
   const { isRole, ...payload } = actualUser;
-  expect(payload).toEqual(verified);
+  expect(payload).toEqual({
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    roles: user.roles,
+  });
   expect(typeof isRole).toBe('function');
-  expect(isRole(Role.Diner)).toBe(verified.roles.some((entry) => entry.role === Role.Diner));
-  expect(isRole(Role.Franchisee)).toBe(verified.roles.some((entry) => entry.role === Role.Franchisee));
-  expect(isRole(Role.Admin)).toBe(verified.roles.some((entry) => entry.role === Role.Admin));
+  expect(isRole(Role.Diner)).toBe(user.roles.some((entry) => entry.role === Role.Diner));
+  expect(isRole(Role.Franchisee)).toBe(user.roles.some((entry) => entry.role === Role.Franchisee));
+  expect(isRole(Role.Admin)).toBe(user.roles.some((entry) => entry.role === Role.Admin));
   expect(isRole('missing')).toBe(false);
 }
 
@@ -119,6 +130,8 @@ describe('franchiseRouter', () => {
     DB.isLoggedIn.mockReset();
     DB.loginUser.mockReset();
     DB.logoutUser.mockReset();
+    DB.getUserById.mockReset();
+    DB.logoutUser.mockResolvedValue(undefined);
     app = createApp();
   });
 
@@ -148,7 +161,7 @@ describe('franchiseRouter', () => {
       expect(response.body).toEqual({ franchises, more: false });
       expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
       const [authUser, page, limit, name] = DB.getFranchises.mock.calls[0];
-      expectSameAuthUser(authUser, token);
+      expectSameAuthUser(authUser, admin);
       expect(page).toBe('1');
       expect(limit).toBe('3');
       expect(name).toBe('pizza Pocket');
@@ -304,13 +317,23 @@ describe('franchiseRouter', () => {
       expect(DB.getUserFranchises).toHaveBeenCalledWith(diner.id);
     });
 
-    test('returns an empty list when a non-owner non-admin asks for someone else and does not 403', async () => {
+    test('returns 403 for a non-numeric user id', async () => {
+      const token = login(admin);
+
+      const response = await request(app).get('/nope').set(bearer(token));
+
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unauthorized' });
+      expect(DB.getUserFranchises).not.toHaveBeenCalled();
+    });
+
+    test('returns 403 when a non-owner non-admin asks for someone else', async () => {
       const token = login(diner);
 
       const response = await request(app).get(`/${franchisee.id}`).set(bearer(token));
 
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual([]);
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unauthorized' });
       expect(DB.getUserFranchises).not.toHaveBeenCalled();
     });
 
@@ -375,13 +398,26 @@ describe('franchiseRouter', () => {
       expect(DB.createFranchise).not.toHaveBeenCalled();
     });
 
-    test('throws when the token has no roles property and the route calls isRole', async () => {
+    test('returns 403 when the token has no roles property', async () => {
       const token = login({ id: 9, name: 'no roles', email: 'n@jwt.com' });
 
       const response = await request(app).post('/').set(bearer(token)).send(body);
 
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: "Cannot read properties of undefined (reading 'find')" });
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unable to create a franchise' });
+      expect(DB.createFranchise).not.toHaveBeenCalled();
+    });
+
+    test('requires a franchise name and admins', async () => {
+      const token = login(admin);
+
+      const missingName = await request(app).post('/').set(bearer(token)).send({ admins: [{ email: 'f@jwt.com' }] });
+      expect(missingName.status).toBe(400);
+      expect(missingName.body).toEqual({ message: 'franchise name is required' });
+
+      const missingAdmins = await request(app).post('/').set(bearer(token)).send({ name: 'pizzaPocket' });
+      expect(missingAdmins.status).toBe(400);
+      expect(missingAdmins.body).toEqual({ message: 'franchise admins are required' });
       expect(DB.createFranchise).not.toHaveBeenCalled();
     });
 
@@ -474,16 +510,15 @@ describe('franchiseRouter', () => {
       expect(DB.deleteFranchise).toHaveBeenCalledWith(8);
     });
 
-    test('passes NaN to deleteFranchise when franchiseId is not numeric', async () => {
+    test('rejects a non-numeric franchiseId before deleting', async () => {
       const token = login(admin);
       DB.deleteFranchise.mockResolvedValue(undefined);
 
       const response = await request(app).delete('/nope').set(bearer(token));
 
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({ message: 'franchise deleted' });
-      expect(DB.deleteFranchise).toHaveBeenCalledTimes(1);
-      expect(DB.deleteFranchise.mock.calls[0][0]).toBeNaN();
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ message: 'unable to delete a franchise' });
+      expect(DB.deleteFranchise).not.toHaveBeenCalled();
     });
 
     test('returns the rejected deleteFranchise status and message', async () => {
@@ -571,26 +606,26 @@ describe('franchiseRouter', () => {
       expect(DB.createStore).not.toHaveBeenCalled();
     });
 
-    test('throws when a non-admin creates a store and franchise.admins is missing', async () => {
+    test('returns 403 when a non-admin creates a store and franchise.admins is missing', async () => {
       DB.getFranchise.mockResolvedValue(franchiseRecord({ admins: undefined }));
       const token = login(diner);
 
       const response = await request(app).post('/1/store').set(bearer(token)).send(body);
 
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: "Cannot read properties of undefined (reading 'some')" });
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unable to create a store' });
       expect(DB.getFranchise).toHaveBeenCalledWith({ id: 1 });
       expect(DB.createStore).not.toHaveBeenCalled();
     });
 
-    test('throws when a non-admin creates a store and franchise.admins is not an array', async () => {
+    test('returns 403 when a non-admin creates a store and franchise.admins is not an array', async () => {
       DB.getFranchise.mockResolvedValue(franchiseRecord({ admins: { id: diner.id } }));
       const token = login(franchisee);
 
       const response = await request(app).post('/1/store').set(bearer(token)).send(body);
 
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: 'franchise.admins.some is not a function' });
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unable to create a store' });
       expect(DB.createStore).not.toHaveBeenCalled();
     });
 
@@ -607,7 +642,7 @@ describe('franchiseRouter', () => {
       expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
       expect(DB.getFranchise).toHaveBeenCalledWith({ id: 1 });
       expect(DB.createStore).toHaveBeenCalledTimes(1);
-      expect(DB.createStore).toHaveBeenCalledWith(franchise.id, body);
+      expect(DB.createStore).toHaveBeenCalledWith(franchise.id, { name: 'SLC' });
     });
 
     test('lets a non-admin create a store when their id is in franchise.admins', async () => {
@@ -622,7 +657,7 @@ describe('franchiseRouter', () => {
 
       expect(response.status).toBe(200);
       expect(response.body).toEqual(createdStore);
-      expect(DB.createStore).toHaveBeenCalledWith(franchise.id, body);
+      expect(DB.createStore).toHaveBeenCalledWith(franchise.id, { name: 'SLC' });
     });
 
     test('calls createStore with franchise.id from the loaded record', async () => {
@@ -653,18 +688,26 @@ describe('franchiseRouter', () => {
       expect(DB.createStore).toHaveBeenCalledWith(12, { name: 'SLC' });
     });
 
-    test('passes NaN to getFranchise when franchiseId is not numeric', async () => {
-      const franchise = franchiseRecord({ id: 99 });
-      DB.getFranchise.mockResolvedValue(franchise);
-      DB.createStore.mockResolvedValue(createdStore);
+    test('returns 400 when the store name is missing', async () => {
+      DB.getFranchise.mockResolvedValue(franchiseRecord());
+      const token = login(admin);
+
+      const response = await request(app).post('/1/store').set(bearer(token)).send({ name: '   ' });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ message: 'store name is required' });
+      expect(DB.createStore).not.toHaveBeenCalled();
+    });
+
+    test('rejects a non-numeric franchiseId before creating a store', async () => {
       const token = login(admin);
 
       const response = await request(app).post('/nope/store').set(bearer(token)).send({ name: 'SLC' });
 
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual(createdStore);
-      expect(DB.getFranchise.mock.calls[0][0].id).toBeNaN();
-      expect(DB.createStore).toHaveBeenCalledWith(99, { name: 'SLC' });
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unable to create a store' });
+      expect(DB.getFranchise).not.toHaveBeenCalled();
+      expect(DB.createStore).not.toHaveBeenCalled();
     });
 
     test('returns the rejected getFranchise status and message', async () => {
@@ -760,25 +803,25 @@ describe('franchiseRouter', () => {
       expect(DB.deleteStore).not.toHaveBeenCalled();
     });
 
-    test('throws when a non-admin deletes a store and franchise.admins is missing', async () => {
+    test('returns 403 when a non-admin deletes a store and franchise.admins is missing', async () => {
       DB.getFranchise.mockResolvedValue(franchiseRecord({ admins: undefined }));
       const token = login(diner);
 
       const response = await request(app).delete('/1/store/4').set(bearer(token));
 
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: "Cannot read properties of undefined (reading 'some')" });
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unable to delete a store' });
       expect(DB.deleteStore).not.toHaveBeenCalled();
     });
 
-    test('throws when a non-admin deletes a store and franchise.admins is not an array', async () => {
+    test('returns 403 when a non-admin deletes a store and franchise.admins is not an array', async () => {
       DB.getFranchise.mockResolvedValue(franchiseRecord({ admins: { id: franchisee.id } }));
       const token = login(franchisee);
 
       const response = await request(app).delete('/1/store/4').set(bearer(token));
 
-      expect(response.status).toBe(500);
-      expect(response.body).toEqual({ message: 'franchise.admins.some is not a function' });
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unable to delete a store' });
       expect(DB.deleteStore).not.toHaveBeenCalled();
     });
 
@@ -826,19 +869,15 @@ describe('franchiseRouter', () => {
       expect(DB.deleteStore).toHaveBeenCalledWith(12, 3);
     });
 
-    test('passes NaN franchiseId and storeId to deleteStore when they are not numeric', async () => {
-      DB.getFranchise.mockResolvedValue(franchiseRecord({ id: 99 }));
-      DB.deleteStore.mockResolvedValue(undefined);
+    test('rejects non-numeric franchiseId and storeId before deleting a store', async () => {
       const token = login(admin);
 
       const response = await request(app).delete('/nope/store/nope').set(bearer(token));
 
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({ message: 'store deleted' });
-      expect(DB.getFranchise.mock.calls[0][0].id).toBeNaN();
-      const [franchiseId, storeId] = DB.deleteStore.mock.calls[0];
-      expect(franchiseId).toBeNaN();
-      expect(storeId).toBeNaN();
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unable to delete a store' });
+      expect(DB.getFranchise).not.toHaveBeenCalled();
+      expect(DB.deleteStore).not.toHaveBeenCalled();
     });
 
     test('returns the rejected getFranchise status and message', async () => {

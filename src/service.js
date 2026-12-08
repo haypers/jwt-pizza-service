@@ -7,9 +7,10 @@ const version = require('./version.json');
 const config = require('./config.js');
 const metrics = require('./metrics.js');
 const logger = require('./logger.js');
-const { corsAndHeaders } = require('./security.js');
+const { corsAndHeaders, publicErrorMessage } = require('./security.js');
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(metrics.requestTracker);
 app.use(express.json({ limit: '32kb' }));
@@ -49,7 +50,8 @@ app.use('*', (req, res) => {
 // Default error handler for all exceptions and errors.
 app.use((err, req, res, next) => {
   logger.unhandledErrorLogger(err, req);
-  res.status(err.statusCode ?? 500).json({ message: err.message });
+  const { status, message } = publicErrorMessage(err);
+  res.status(status).json({ message });
   next();
 });
 

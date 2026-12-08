@@ -4,7 +4,7 @@ const config = require('../config.js');
 const { asyncHandler } = require('../endpointHelper.js');
 const { DB, Role } = require('../database/database.js');
 const metrics = require('../metrics.js');
-const { authRateLimit, isLoginLocked, recordFailedLogin, clearFailedLogin } = require('../security.js');
+const { authRateLimit, isLoginLocked, recordFailedLogin, clearFailedLogin, normalizeEmail, validatePassword } = require('../security.js');
 
 const JWT_SIGN_OPTIONS = { algorithm: 'HS256', expiresIn: '8h' };
 const JWT_VERIFY_OPTIONS = { algorithms: ['HS256'] };
@@ -16,15 +16,15 @@ authRouter.docs = [
     method: 'POST',
     path: '/api/auth',
     description: 'Register a new user',
-    example: `curl -X POST localhost:3000/api/auth -d '{"name":"pizza diner", "email":"d@jwt.com", "password":"diner"}' -H 'Content-Type: application/json'`,
-    response: { user: { id: 2, name: 'pizza diner', email: 'd@jwt.com', roles: [{ role: 'diner' }] }, token: 'tttttt' },
+    example: `curl -X POST localhost:3000/api/auth -d '{"name":"pizza diner", "email":"user@example.com", "password":"your-password"}' -H 'Content-Type: application/json'`,
+    response: { user: { id: 2, name: 'pizza diner', email: 'user@example.com', roles: [{ role: 'diner' }] }, token: 'tttttt' },
   },
   {
     method: 'PUT',
     path: '/api/auth',
     description: 'Login existing user',
-    example: `curl -X PUT localhost:3000/api/auth -d '{"email":"a@jwt.com", "password":"admin"}' -H 'Content-Type: application/json'`,
-    response: { user: { id: 1, name: '常用名字', email: 'a@jwt.com', roles: [{ role: 'admin' }] }, token: 'tttttt' },
+    example: `curl -X PUT localhost:3000/api/auth -d '{"email":"user@example.com", "password":"your-password"}' -H 'Content-Type: application/json'`,
+    response: { user: { id: 1, name: 'pizza diner', email: 'user@example.com', roles: [{ role: 'diner' }] }, token: 'tttttt' },
   },
   {
     method: 'DELETE',
@@ -36,24 +36,35 @@ authRouter.docs = [
   },
 ];
 
+function attachRole(user) {
+  const roles = Array.isArray(user.roles) ? user.roles : [];
+  const safeUser = { id: user.id, name: user.name, email: user.email, roles };
+  safeUser.isRole = (role) => !!roles.find((entry) => entry.role === role);
+  return safeUser;
+}
+
 async function setAuthUser(req, res, next) {
   const token = readAuthToken(req);
   if (token) {
     try {
       if (await DB.isLoggedIn(token)) {
-        // Check the database to make sure the token is valid.
-        req.user = jwt.verify(token, config.jwtSecret, JWT_VERIFY_OPTIONS);
-        req.user.isRole = (role) => !!req.user.roles.find((r) => r.role === role);
+        const payload = jwt.verify(token, config.jwtSecret, JWT_VERIFY_OPTIONS);
+        const dbUser = await DB.getUserById(payload.id);
+        req.user = attachRole(dbUser);
         metrics.userActive(req.user.id);
       }
     } catch {
       req.user = null;
+      try {
+        await DB.logoutUser(token);
+      } catch {
+        // Token revoke is best-effort when the JWT is already invalid.
+      }
     }
   }
   next();
 }
 
-// Authenticate token
 authRouter.authenticateToken = (req, res, next) => {
   if (!req.user) {
     return res.status(401).send({ message: 'unauthorized' });
@@ -61,32 +72,45 @@ authRouter.authenticateToken = (req, res, next) => {
   next();
 };
 
-// register
 authRouter.post(
   '/',
   authRateLimit,
   asyncHandler(async (req, res) => {
-    const { name, email, password } = req.body;
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const email = normalizeEmail(req.body?.email);
+    const password = req.body?.password;
     if (!name || !email || !password) {
       return res.status(400).json({ message: 'name, email, and password are required' });
     }
-    const user = await DB.addUser({ name, email, password, roles: [{ role: Role.Diner }] });
+    const passwordError = validatePassword(password);
+    if (passwordError) {
+      return res.status(400).json({ message: passwordError });
+    }
+    let user;
+    try {
+      user = await DB.addUser({ name, email, password, roles: [{ role: Role.Diner }] });
+    } catch (err) {
+      if (err.statusCode === 409) {
+        return res.status(400).json({ message: 'unable to register' });
+      }
+      throw err;
+    }
     const auth = await setAuth(user);
     metrics.userActive(user.id);
     res.json({ user: user, token: auth });
   })
 );
 
-// login
 authRouter.put(
   '/',
   authRateLimit,
   asyncHandler(async (req, res) => {
-    const { email, password } = req.body;
+    const email = normalizeEmail(req.body?.email);
+    const password = req.body?.password;
     if (!email || !password) {
       return res.status(400).json({ message: 'email and password are required' });
     }
-    if (isLoginLocked(email)) {
+    if (isLoginLocked(req, email)) {
       metrics.authAttempt(false);
       return res.status(429).json({ message: 'too many login attempts' });
     }
@@ -94,11 +118,14 @@ authRouter.put(
     try {
       user = await DB.getUser(email, password);
     } catch (err) {
-      recordFailedLogin(email);
+      recordFailedLogin(req, email);
       metrics.authAttempt(false);
+      if (err.statusCode === 404) {
+        return res.status(401).json({ message: 'invalid email or password' });
+      }
       throw err;
     }
-    clearFailedLogin(email);
+    clearFailedLogin(req, email);
     metrics.authAttempt(true);
     const auth = await setAuth(user);
     metrics.userActive(user.id);
@@ -106,7 +133,6 @@ authRouter.put(
   })
 );
 
-// logout
 authRouter.delete(
   '/',
   authRouter.authenticateToken,
@@ -133,8 +159,12 @@ async function clearAuth(req) {
 
 function readAuthToken(req) {
   const authHeader = req.headers.authorization;
-  if (authHeader) {
-    return authHeader.split(' ')[1];
+  if (!authHeader || typeof authHeader !== 'string') {
+    return null;
+  }
+  const [scheme, token] = authHeader.trim().split(/\s+/);
+  if (scheme && token && /^Bearer$/i.test(scheme)) {
+    return token;
   }
   return null;
 }

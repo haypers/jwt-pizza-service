@@ -5,7 +5,8 @@ const { authRouter } = require('./authRouter.js');
 const { asyncHandler, StatusCodeError } = require('../endpointHelper.js');
 const metrics = require('../metrics.js');
 const logger = require('../logger.js');
-const { chaosAllowed } = require('../security.js');
+const security = require('../security.js');
+const { orderRateLimit, validateMenuItem, MAX_ORDER_ITEMS } = security;
 
 const orderRouter = express.Router();
 
@@ -51,7 +52,6 @@ orderRouter.docs = [
   },
 ];
 
-// getMenu
 orderRouter.get(
   '/menu',
   asyncHandler(async (req, res) => {
@@ -59,7 +59,6 @@ orderRouter.get(
   })
 );
 
-// addMenuItem
 orderRouter.put(
   '/menu',
   authRouter.authenticateToken,
@@ -68,13 +67,22 @@ orderRouter.put(
       throw new StatusCodeError('unable to add menu item', 403);
     }
 
-    const addMenuItemReq = req.body;
+    const menuError = validateMenuItem(req.body);
+    if (menuError) {
+      throw new StatusCodeError(menuError, 400);
+    }
+
+    const addMenuItemReq = {
+      title: req.body.title.trim(),
+      description: req.body.description.trim(),
+      image: req.body.image.trim(),
+      price: Number(req.body.price),
+    };
     await DB.addMenuItem(addMenuItemReq);
     res.send(await DB.getMenu());
   })
 );
 
-// getOrders
 orderRouter.get(
   '/',
   authRouter.authenticateToken,
@@ -83,21 +91,22 @@ orderRouter.get(
   })
 );
 
-// chaos injection (admin only toggle)
 let enableChaos = false;
 orderRouter.put(
   '/chaos/:state',
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
-    if (req.user.isRole(Role.Admin) && chaosAllowed()) {
-      enableChaos = req.params.state === 'true';
+    if (!req.user.isRole(Role.Admin)) {
+      throw new StatusCodeError('unauthorized', 403);
     }
-
+    if (!security.chaosAllowed()) {
+      throw new StatusCodeError('unauthorized', 403);
+    }
+    enableChaos = req.params.state === 'true';
     res.json({ chaos: enableChaos });
   })
 );
 
-// chaos monkey: must be registered before the createOrder route so it runs first
 orderRouter.post('/', (req, res, next) => {
   if (enableChaos && Math.random() < 0.5) {
     throw new StatusCodeError('Chaos monkey', 500);
@@ -105,15 +114,19 @@ orderRouter.post('/', (req, res, next) => {
   next();
 });
 
-// createOrder
 orderRouter.post(
   '/',
   authRouter.authenticateToken,
+  orderRateLimit,
   asyncHandler(async (req, res) => {
-    const orderReq = req.body;
+    const orderReq = req.body ?? {};
+    const items = Array.isArray(orderReq.items) ? orderReq.items : [];
+    if (items.length > MAX_ORDER_ITEMS) {
+      throw new StatusCodeError('order has too many items', 400);
+    }
     const order = await DB.addDinerOrder(req.user, orderReq);
-    const items = order.items ?? [];
-    const price = items.reduce((total, item) => total + Number(item.price || 0), 0);
+    const pricedItems = order.items ?? [];
+    const price = pricedItems.reduce((total, item) => total + Number(item.price || 0), 0);
     const start = Date.now();
     const factoryReqBody = { diner: { id: req.user.id, name: req.user.name, email: req.user.email }, order };
     let r;
@@ -127,11 +140,11 @@ orderRouter.post(
       j = await r.json();
     } catch (err) {
       const statusCode = err.statusCode ?? 500;
-      metrics.pizzaPurchase(false, Date.now() - start, items.length, price);
+      metrics.pizzaPurchase(false, Date.now() - start, pricedItems.length, price);
       logger.factoryLogger(factoryReqBody, { error: err.message }, statusCode);
       throw err;
     }
-    metrics.pizzaPurchase(r.ok, Date.now() - start, items.length, price);
+    metrics.pizzaPurchase(r.ok, Date.now() - start, pricedItems.length, price);
     logger.factoryLogger(factoryReqBody, j, r.status);
     if (r.ok) {
       res.send({ order, followLinkToEndChaos: j.reportUrl, jwt: j.jwt });

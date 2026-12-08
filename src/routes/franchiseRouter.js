@@ -2,6 +2,7 @@ const express = require('express');
 const { DB, Role } = require('../database/database.js');
 const { authRouter } = require('./authRouter.js');
 const { StatusCodeError, asyncHandler } = require('../endpointHelper.js');
+const { positiveId } = require('../security.js');
 
 const franchiseRouter = express.Router();
 
@@ -11,7 +12,7 @@ franchiseRouter.docs = [
     path: '/api/franchise?page=0&limit=10&name=*',
     description: 'List all the franchises',
     example: `curl localhost:3000/api/franchise&page=0&limit=10&name=pizzaPocket`,
-    response: { franchises: [{ id: 1, name: 'pizzaPocket', admins: [{ id: 4, name: 'pizza franchisee', email: 'f@jwt.com' }], stores: [{ id: 1, name: 'SLC', totalRevenue: 0 }] }], more: true },
+    response: { franchises: [{ id: 1, name: 'pizzaPocket', admins: [{ id: 4, name: 'pizza franchisee', email: 'user@example.com' }], stores: [{ id: 1, name: 'SLC', totalRevenue: 0 }] }], more: true },
   },
   {
     method: 'GET',
@@ -19,15 +20,15 @@ franchiseRouter.docs = [
     requiresAuth: true,
     description: `List a user's franchises`,
     example: `curl localhost:3000/api/franchise/4  -H 'Authorization: Bearer tttttt'`,
-    response: [{ id: 2, name: 'pizzaPocket', admins: [{ id: 4, name: 'pizza franchisee', email: 'f@jwt.com' }], stores: [{ id: 4, name: 'SLC', totalRevenue: 0 }] }],
+    response: [{ id: 2, name: 'pizzaPocket', admins: [{ id: 4, name: 'pizza franchisee', email: 'user@example.com' }], stores: [{ id: 4, name: 'SLC', totalRevenue: 0 }] }],
   },
   {
     method: 'POST',
     path: '/api/franchise',
     requiresAuth: true,
     description: 'Create a new franchise',
-    example: `curl -X POST localhost:3000/api/franchise -H 'Content-Type: application/json' -H 'Authorization: Bearer tttttt' -d '{"name": "pizzaPocket", "admins": [{"email": "f@jwt.com"}]}'`,
-    response: { name: 'pizzaPocket', admins: [{ email: 'f@jwt.com', id: 4, name: 'pizza franchisee' }], id: 1 },
+    example: `curl -X POST localhost:3000/api/franchise -H 'Content-Type: application/json' -H 'Authorization: Bearer tttttt' -d '{"name": "pizzaPocket", "admins": [{"email": "user@example.com"}]}'`,
+    response: { name: 'pizzaPocket', admins: [{ email: 'user@example.com', id: 4, name: 'pizza franchisee' }], id: 1 },
   },
   {
     method: 'DELETE',
@@ -55,7 +56,11 @@ franchiseRouter.docs = [
   },
 ];
 
-// getFranchises
+function canManageFranchise(user, franchise) {
+  const admins = Array.isArray(franchise?.admins) ? franchise.admins : [];
+  return user.isRole(Role.Admin) || admins.some((admin) => admin.id === user.id);
+}
+
 franchiseRouter.get(
   '/',
   asyncHandler(async (req, res) => {
@@ -64,22 +69,22 @@ franchiseRouter.get(
   })
 );
 
-// getUserFranchises
 franchiseRouter.get(
   '/:userId',
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
-    let result = [];
-    const userId = Number(req.params.userId);
-    if (req.user.id === userId || req.user.isRole(Role.Admin)) {
-      result = await DB.getUserFranchises(userId);
+    const userId = positiveId(req.params.userId);
+    if (!userId) {
+      throw new StatusCodeError('unauthorized', 403);
+    }
+    if (req.user.id !== userId && !req.user.isRole(Role.Admin)) {
+      throw new StatusCodeError('unauthorized', 403);
     }
 
-    res.json(result);
+    res.json(await DB.getUserFranchises(userId));
   })
 );
 
-// createFranchise
 franchiseRouter.post(
   '/',
   authRouter.authenticateToken,
@@ -88,12 +93,18 @@ franchiseRouter.post(
       throw new StatusCodeError('unable to create a franchise', 403);
     }
 
-    const franchise = req.body;
-    res.send(await DB.createFranchise(franchise));
+    const franchise = req.body ?? {};
+    if (typeof franchise.name !== 'string' || !franchise.name.trim()) {
+      throw new StatusCodeError('franchise name is required', 400);
+    }
+    if (!Array.isArray(franchise.admins) || franchise.admins.length === 0) {
+      throw new StatusCodeError('franchise admins are required', 400);
+    }
+
+    res.send(await DB.createFranchise({ name: franchise.name.trim(), admins: franchise.admins }));
   })
 );
 
-// deleteFranchise
 franchiseRouter.delete(
   '/:franchiseId',
   authRouter.authenticateToken,
@@ -102,39 +113,51 @@ franchiseRouter.delete(
       throw new StatusCodeError('unable to delete a franchise', 403);
     }
 
-    const franchiseId = Number(req.params.franchiseId);
+    const franchiseId = positiveId(req.params.franchiseId);
+    if (!franchiseId) {
+      throw new StatusCodeError('unable to delete a franchise', 400);
+    }
     await DB.deleteFranchise(franchiseId);
     res.json({ message: 'franchise deleted' });
   })
 );
 
-// createStore
 franchiseRouter.post(
   '/:franchiseId/store',
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
-    const franchiseId = Number(req.params.franchiseId);
+    const franchiseId = positiveId(req.params.franchiseId);
+    if (!franchiseId) {
+      throw new StatusCodeError('unable to create a store', 403);
+    }
     const franchise = await DB.getFranchise({ id: franchiseId });
-    if (!franchise || (!req.user.isRole(Role.Admin) && !franchise.admins.some((admin) => admin.id === req.user.id))) {
+    if (!franchise || !canManageFranchise(req.user, franchise)) {
       throw new StatusCodeError('unable to create a store', 403);
     }
 
-    res.send(await DB.createStore(franchise.id, req.body));
+    const storeName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!storeName) {
+      throw new StatusCodeError('store name is required', 400);
+    }
+
+    res.send(await DB.createStore(franchise.id, { name: storeName }));
   })
 );
 
-// deleteStore
 franchiseRouter.delete(
   '/:franchiseId/store/:storeId',
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
-    const franchiseId = Number(req.params.franchiseId);
+    const franchiseId = positiveId(req.params.franchiseId);
+    const storeId = positiveId(req.params.storeId);
+    if (!franchiseId || !storeId) {
+      throw new StatusCodeError('unable to delete a store', 403);
+    }
     const franchise = await DB.getFranchise({ id: franchiseId });
-    if (!franchise || (!req.user.isRole(Role.Admin) && !franchise.admins.some((admin) => admin.id === req.user.id))) {
+    if (!franchise || !canManageFranchise(req.user, franchise)) {
       throw new StatusCodeError('unable to delete a store', 403);
     }
 
-    const storeId = Number(req.params.storeId);
     await DB.deleteStore(franchiseId, storeId);
     res.json({ message: 'store deleted' });
   })

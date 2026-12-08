@@ -60,7 +60,7 @@ beforeEach(async () => {
 });
 
 describe('addUser', () => {
-  test('hashes a diner password at cost 10, inserts user and userRole, and strips the password', async () => {
+  test('hashes a diner password at cost 12, inserts user and userRole, and strips the password', async () => {
     const user = {
       name: 'Ada',
       email: 'ada@jwt.com',
@@ -75,7 +75,7 @@ describe('addUser', () => {
     const result = await DB.addUser(user);
 
     expect(bcrypt.hash).toHaveBeenCalledTimes(1);
-    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
+    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 12);
     expect(connection.query).toHaveBeenCalledWith('USE pizza');
     expect(connection.execute).toHaveBeenCalledTimes(3);
     expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['ada@jwt.com']);
@@ -109,6 +109,23 @@ describe('addUser', () => {
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
 
+  test('maps a duplicate-key insert to email already registered', async () => {
+    const user = {
+      name: 'Ada',
+      email: 'ada@jwt.com',
+      password: 'secret',
+      roles: [{ role: Role.Diner }],
+    };
+    const dup = new Error('Duplicate entry');
+    dup.code = 'ER_DUP_ENTRY';
+    connection.execute.mockResolvedValueOnce([[], []]).mockRejectedValueOnce(dup);
+
+    const error = await DB.addUser(user).catch((err) => err);
+
+    expect(error).toMatchObject({ message: 'email already registered', statusCode: 409 });
+    expect(connection.end).toHaveBeenCalledTimes(1);
+  });
+
   test('looks up a franchisee franchise id and stores it on userRole', async () => {
     const user = {
       name: 'Fran',
@@ -124,7 +141,7 @@ describe('addUser', () => {
 
     const result = await DB.addUser(user);
 
-    expect(bcrypt.hash).toHaveBeenCalledWith('pw', 10);
+    expect(bcrypt.hash).toHaveBeenCalledWith('pw', 12);
     expect(connection.execute).toHaveBeenCalledTimes(4);
     expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['fran@jwt.com']);
     expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER, ['Fran', 'fran@jwt.com', 'hashed-pw']);
@@ -159,7 +176,7 @@ describe('addUser', () => {
 
     const result = await DB.addUser(user);
 
-    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
+    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 12);
     expect(connection.execute).toHaveBeenCalledTimes(5);
     expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['ada@jwt.com']);
     expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
@@ -212,7 +229,7 @@ describe('addUser', () => {
 
     await expect(DB.addUser(user)).rejects.toBe(failure);
 
-    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
+    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 12);
     expect(connection.execute).toHaveBeenCalledTimes(2);
     expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['ada@jwt.com']);
     expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
@@ -278,7 +295,7 @@ describe('getUser', () => {
 
     expect(error).toBeInstanceOf(StatusCodeError);
     expect(error).toMatchObject({ message: 'unknown user', statusCode: 404 });
-    expect(bcrypt.compare).toHaveBeenCalledWith('secret', '$2b$10$C6UzMDM.H6dfI/f/IKcEeOQ7sz0iNqXqNqXqNqXqNqXqNqXqNqXqN');
+    expect(bcrypt.compare).toHaveBeenCalledWith('secret', '$2b$12$2e/L6CKF28R5EO7ZlLBtnODhtbieIDqQLFsDODCgfAd1y8eomlVFG');
     expect(connection.execute).toHaveBeenCalledTimes(1);
     expect(connection.execute).toHaveBeenCalledWith(SELECT_USER, ['nobody@jwt.com']);
     expect(connection.end).toHaveBeenCalledTimes(1);
@@ -312,6 +329,36 @@ describe('getUser', () => {
       expect(connection.end).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe('getUserById', () => {
+  test('loads roles and strips the password', async () => {
+    connection.execute
+      .mockResolvedValueOnce([[userRow()], []])
+      .mockResolvedValueOnce([[{ userId: 4, role: Role.Diner, objectId: 0 }], []]);
+
+    const result = await DB.getUserById(4);
+
+    expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_USER_BY_ID, [4]);
+    expect(result).toEqual({
+      id: 4,
+      name: 'Ada',
+      email: 'ada@jwt.com',
+      password: undefined,
+      roles: [{ objectId: undefined, role: Role.Diner }],
+    });
+    expect(connection.end).toHaveBeenCalledTimes(1);
+  });
+
+  test('throws 404 when the user id is unknown', async () => {
+    connection.execute.mockResolvedValueOnce([[], []]);
+
+    const error = await DB.getUserById(99).catch((err) => err);
+
+    expect(error).toBeInstanceOf(StatusCodeError);
+    expect(error).toMatchObject({ message: 'unknown user', statusCode: 404 });
+    expect(connection.end).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('updateUser', () => {
@@ -373,7 +420,7 @@ describe('updateUser', () => {
 
     const result = await DB.updateUser(42, undefined, undefined, 'secret');
 
-    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
+    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 12);
     expect(connection.execute).toHaveBeenNthCalledWith(1, 'UPDATE user SET password=? WHERE id=?', ['hashed-secret', 42]);
     expect(connection.execute).toHaveBeenNthCalledWith(2, DELETE_AUTH_USER, [42]);
     expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_USER_BY_ID, [42]);
@@ -396,7 +443,7 @@ describe('updateUser', () => {
 
     const result = await DB.updateUser(42, 'New Name', 'new@jwt.com', 'secret');
 
-    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
+    expect(bcrypt.hash).toHaveBeenCalledWith('secret', 12);
     expect(connection.execute).toHaveBeenNthCalledWith(
       1,
       'UPDATE user SET password=?, email=?, name=? WHERE id=?',
@@ -432,6 +479,17 @@ describe('updateUser', () => {
       roles: [{ objectId: undefined, role: Role.Diner }],
     });
     expect(connection.end).toHaveBeenCalledTimes(2);
+  });
+
+  test('maps a duplicate email update to email already registered', async () => {
+    const dup = new Error('Duplicate entry');
+    dup.code = 'ER_DUP_ENTRY';
+    connection.execute.mockRejectedValueOnce(dup);
+
+    const error = await DB.updateUser(42, 'Ada', 'taken@jwt.com', undefined).catch((err) => err);
+
+    expect(error).toMatchObject({ message: 'email already registered', statusCode: 409 });
+    expect(connection.end).toHaveBeenCalledTimes(1);
   });
 
   test('passes quote characters as parameters instead of concatenating them', async () => {

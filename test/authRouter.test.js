@@ -12,6 +12,7 @@ jest.mock('../src/database/database.js', () => ({
     loginUser: jest.fn(),
     logoutUser: jest.fn(),
     isLoggedIn: jest.fn(),
+    getUserById: jest.fn(),
   },
 }));
 
@@ -72,6 +73,18 @@ const app = createApp();
 
 beforeEach(() => {
   jest.resetAllMocks();
+  DB.getUserById.mockImplementation(async (id) => {
+    if (id === registeredUser.id) {
+      return registeredUser;
+    }
+    if (id === adminUser.id) {
+      return adminUser;
+    }
+    const err = new Error('unknown user');
+    err.statusCode = 404;
+    throw err;
+  });
+  DB.logoutUser.mockResolvedValue(undefined);
 });
 
 describe('POST / register', () => {
@@ -101,7 +114,7 @@ describe('POST / register', () => {
     const response = await request(app).post('/').send({
       name: 'pizza diner',
       email: 'd@jwt.com',
-      password: 'diner',
+      password: 'correct-horse',
     });
 
     expect(response.status).toBe(200);
@@ -112,33 +125,35 @@ describe('POST / register', () => {
     expect(DB.addUser).toHaveBeenCalledWith({
       name: 'pizza diner',
       email: 'd@jwt.com',
-      password: 'diner',
+      password: 'correct-horse',
       roles: [{ role: 'diner' }],
     });
     expect(DB.loginUser).toHaveBeenCalledTimes(1);
     expect(DB.loginUser).toHaveBeenCalledWith(registeredUser.id, response.body.token);
   });
 
-  test('accepts a whitespace-only name and still registers that value', async () => {
-    const created = { id: 8, name: '   ', email: 'space@jwt.com', roles: [{ role: 'diner' }] };
-    DB.addUser.mockResolvedValue(created);
-
+  test('rejects a whitespace-only name', async () => {
     const response = await request(app).post('/').send({
       name: '   ',
       email: 'space@jwt.com',
+      password: 'correct-horse',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ message: 'name, email, and password are required' });
+    expect(DB.addUser).not.toHaveBeenCalled();
+  });
+
+  test('rejects a short password', async () => {
+    const response = await request(app).post('/').send({
+      name: 'pizza diner',
+      email: 'd@jwt.com',
       password: 'diner',
     });
 
-    expect(response.status).toBe(200);
-    expect(response.body.user).toEqual(created);
-    expect(DB.addUser).toHaveBeenCalledWith({
-      name: '   ',
-      email: 'space@jwt.com',
-      password: 'diner',
-      roles: [{ role: 'diner' }],
-    });
-    expect(jwt.verify(response.body.token, config.jwtSecret)).toEqual(signedPayload(created));
-    expect(DB.loginUser).toHaveBeenCalledWith(created.id, response.body.token);
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ message: 'password must be at least 12 characters' });
+    expect(DB.addUser).not.toHaveBeenCalled();
   });
 
   test('propagates a rejected addUser status and message', async () => {
@@ -147,12 +162,26 @@ describe('POST / register', () => {
     const response = await request(app).post('/').send({
       name: 'pizza diner',
       email: 'd@jwt.com',
-      password: 'diner',
+      password: 'correct-horse',
     });
 
-    expect(response.status).toBe(409);
-    expect(response.body).toEqual({ message: 'email already exists' });
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ message: 'unable to register' });
     expect(DB.addUser).toHaveBeenCalledTimes(1);
+    expect(DB.loginUser).not.toHaveBeenCalled();
+  });
+
+  test('propagates a non-conflict addUser failure', async () => {
+    DB.addUser.mockRejectedValue(new StatusCodeError('db down', 503));
+
+    const response = await request(app).post('/').send({
+      name: 'pizza diner',
+      email: 'd@jwt.com',
+      password: 'correct-horse',
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ message: 'db down' });
     expect(DB.loginUser).not.toHaveBeenCalled();
   });
 
@@ -163,7 +192,7 @@ describe('POST / register', () => {
     const response = await request(app).post('/').send({
       name: 'pizza diner',
       email: 'd@jwt.com',
-      password: 'diner',
+      password: 'correct-horse',
     });
 
     expect(response.status).toBe(503);
@@ -172,7 +201,7 @@ describe('POST / register', () => {
     expect(DB.addUser).toHaveBeenCalledWith({
       name: 'pizza diner',
       email: 'd@jwt.com',
-      password: 'diner',
+      password: 'correct-horse',
       roles: [{ role: 'diner' }],
     });
     expect(DB.loginUser).toHaveBeenCalledTimes(1);
@@ -203,7 +232,7 @@ describe('PUT / login', () => {
     expect(DB.loginUser).toHaveBeenCalledWith(adminUser.id, response.body.token);
   });
 
-  test('returns 404 when getUser throws unknown user', async () => {
+  test('returns 401 when getUser throws unknown user', async () => {
     DB.getUser.mockRejectedValue(new StatusCodeError('unknown user', 404));
 
     const response = await request(app).put('/').send({
@@ -211,9 +240,43 @@ describe('PUT / login', () => {
       password: 'nope',
     });
 
-    expect(response.status).toBe(404);
-    expect(response.body).toEqual({ message: 'unknown user' });
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ message: 'invalid email or password' });
     expect(DB.getUser).toHaveBeenCalledWith('missing@jwt.com', 'nope');
+    expect(DB.loginUser).not.toHaveBeenCalled();
+  });
+
+  test('returns 429 after too many failed logins', async () => {
+    const { setForceLimits, resetLimits } = require('../src/security.js');
+    setForceLimits(true);
+    resetLimits();
+    try {
+      DB.getUser.mockRejectedValue(new StatusCodeError('unknown user', 404));
+      let last;
+      for (let i = 0; i < 11; i += 1) {
+        last = await request(app).put('/').send({
+          email: 'lock@jwt.com',
+          password: 'nope-nope-nope',
+        });
+      }
+      expect(last.status).toBe(429);
+      expect(last.body).toEqual({ message: 'too many login attempts' });
+    } finally {
+      setForceLimits(false);
+      resetLimits();
+    }
+  });
+
+  test('propagates a non-404 getUser failure', async () => {
+    DB.getUser.mockRejectedValue(new StatusCodeError('db down', 503));
+
+    const response = await request(app).put('/').send({
+      email: 'a@jwt.com',
+      password: 'admin',
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ message: 'db down' });
     expect(DB.loginUser).not.toHaveBeenCalled();
   });
 
@@ -281,7 +344,7 @@ describe('DELETE / logout', () => {
     expect(DB.logoutUser).not.toHaveBeenCalled();
   });
 
-  test('deletes the second header segment even when the scheme is not Bearer', async () => {
+  test('ignores a non-Bearer authorization scheme', async () => {
     const token = jwt.sign(registeredUser, config.jwtSecret);
     const authed = createApp({ user: registeredUser });
 
@@ -289,8 +352,7 @@ describe('DELETE / logout', () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ message: 'logout successful' });
-    expect(DB.logoutUser).toHaveBeenCalledTimes(1);
-    expect(DB.logoutUser).toHaveBeenCalledWith(token);
+    expect(DB.logoutUser).not.toHaveBeenCalled();
   });
 
   test('propagates a logoutUser rejection', async () => {
@@ -316,21 +378,20 @@ describe('DELETE / logout', () => {
     expect(response.body).toEqual({ message: 'unauthorized' });
     expect(DB.isLoggedIn).toHaveBeenCalledTimes(1);
     expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
-    expect(DB.logoutUser).not.toHaveBeenCalled();
+    expect(DB.logoutUser).toHaveBeenCalledWith(token);
   });
 
-  test('logs out the second segment of a non-bearer header after setAuthUser accepts it', async () => {
+  test('rejects a non-Bearer header when setAuthUser is mounted', async () => {
     const token = jwt.sign(registeredUser, config.jwtSecret);
     DB.isLoggedIn.mockResolvedValue(true);
     const guarded = createApp({ useSetAuthUser: true });
 
     const response = await request(guarded).delete('/').set('Authorization', `Basic ${token}`);
 
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({ message: 'logout successful' });
-    expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
-    expect(DB.logoutUser).toHaveBeenCalledTimes(1);
-    expect(DB.logoutUser).toHaveBeenCalledWith(token);
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ message: 'unauthorized' });
+    expect(DB.isLoggedIn).not.toHaveBeenCalled();
+    expect(DB.logoutUser).not.toHaveBeenCalled();
   });
 });
 
@@ -416,7 +477,7 @@ describe('setAuthUser', () => {
     expectNextOnly(next);
   });
 
-  test('verifies the second segment and ignores a non-bearer scheme', async () => {
+  test('ignores a non-Bearer scheme even when a JWT is present', async () => {
     const token = jwt.sign(registeredUser, config.jwtSecret);
     const req = { headers: { authorization: `Basic ${token}` } };
     const next = jest.fn();
@@ -424,36 +485,19 @@ describe('setAuthUser', () => {
 
     await setAuthUser(req, {}, next);
 
-    expect(req.user).toMatchObject(registeredUser);
-    expect(req.user.iat).toEqual(expect.any(Number));
-    expect(req.user.isRole('diner')).toBe(true);
-    expect(DB.isLoggedIn).toHaveBeenCalledTimes(1);
-    expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
+    expect(req.user).toBeUndefined();
+    expect(DB.isLoggedIn).not.toHaveBeenCalled();
     expectNextOnly(next);
   });
 
-  test('still verifies a non-bearer token and clears req.user when the signature is wrong', async () => {
-    const token = tokenSignedWithWrongSecret();
-    const existing = { id: 3, roles: [{ role: 'admin' }] };
-    const req = { headers: { authorization: `Basic ${token}` }, user: existing };
-    const next = jest.fn();
-    DB.isLoggedIn.mockResolvedValue(true);
-
-    await setAuthUser(req, {}, next);
-
-    expect(req.user).toBeNull();
-    expect(DB.isLoggedIn).toHaveBeenCalledTimes(1);
-    expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
-    expectNextOnly(next);
-  });
-
-  test('sets req.user from a logged-in token and exposes isRole', async () => {
+  test('sets req.user from the database and exposes isRole', async () => {
     const payload = {
       id: 7,
       name: 'Ada',
       email: 'ada@jwt.com',
       roles: [{ role: 'diner' }, { role: 'franchisee', objectId: 4 }],
     };
+    DB.getUserById.mockResolvedValue(payload);
     const token = jwt.sign(payload, config.jwtSecret);
     const req = { headers: { authorization: `Bearer ${token}` } };
     const next = jest.fn();
@@ -462,28 +506,28 @@ describe('setAuthUser', () => {
     await setAuthUser(req, {}, next);
 
     expect(req.user).toMatchObject(payload);
-    expect(req.user.iat).toEqual(expect.any(Number));
+    expect(req.user.iat).toBeUndefined();
     expect(req.user.isRole('diner')).toBe(true);
     expect(req.user.isRole('franchisee')).toBe(true);
     expect(req.user.isRole('admin')).toBe(false);
     expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
+    expect(DB.getUserById).toHaveBeenCalledWith(7);
     expectNextOnly(next);
   });
 
-  test('isRole throws TypeError when a logged-in token has no roles array', async () => {
+  test('isRole is false when the database user has no roles array', async () => {
     const token = jwt.sign({ id: 7, email: 'ada@jwt.com' }, config.jwtSecret);
+    DB.getUserById.mockResolvedValue({ id: 7, email: 'ada@jwt.com' });
     const req = { headers: { authorization: `Bearer ${token}` } };
     const next = jest.fn();
     DB.isLoggedIn.mockResolvedValue(true);
 
     await setAuthUser(req, {}, next);
 
-    expect(req.user).toMatchObject({ id: 7, email: 'ada@jwt.com' });
-    expect(req.user.roles).toBeUndefined();
+    expect(req.user).toMatchObject({ id: 7, email: 'ada@jwt.com', roles: [] });
     expect(typeof req.user.isRole).toBe('function');
     expectNextOnly(next);
-    expect(() => req.user.isRole('diner')).toThrow(TypeError);
-    expect(() => req.user.isRole('diner')).toThrow("Cannot read properties of undefined (reading 'find')");
+    expect(req.user.isRole('diner')).toBe(false);
   });
 
   test('sets req.user to null when a logged-in token was signed with the wrong secret', async () => {

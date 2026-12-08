@@ -148,6 +148,35 @@ describe('query', () => {
 });
 
 describe('connections', () => {
+  test('releaseConnection uses pool release when present and ignores a missing connection', () => {
+    const release = jest.fn();
+    DB.releaseConnection({ release });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(() => DB.releaseConnection(null)).not.toThrow();
+  });
+
+  test('initializeDatabase creates a pool when mysql.createPool exists', async () => {
+    const pooled = createFakeConnection();
+    pooled.release = jest.fn();
+    const pool = { getConnection: jest.fn(async () => pooled) };
+    mysql.createPool = jest.fn(() => pool);
+    const connection = connectionForInit(true);
+    try {
+      await withConsole(async () => {
+        const db = loadIsolatedDatabase(async () => connection);
+        await db.initialized;
+        const got = await db.getConnection();
+        expect(got).toBe(pooled);
+        expect(mysql.createPool).toHaveBeenCalled();
+        db.releaseConnection(got);
+        expect(pooled.release).toHaveBeenCalledTimes(1);
+        expect(pooled.end).not.toHaveBeenCalled();
+      });
+    } finally {
+      delete mysql.createPool;
+    }
+  });
+
   test('_getConnection passes pool settings and skips USE when setUse is false', async () => {
     const connection = await DB._getConnection(false);
     expect(connection).toBe(mockConnection);
@@ -269,7 +298,7 @@ describe('deleteFranchise', () => {
 
     expect(mockConnection.execute.mock.calls).toEqual([
       ['DELETE FROM store WHERE franchiseId=?', [9]],
-      ['DELETE FROM userRole WHERE objectId=?', [9]],
+      ['DELETE FROM userRole WHERE objectId=? AND role=?', [9, 'franchisee']],
       ['DELETE FROM franchise WHERE id=?', [9]],
     ]);
     expect(mockConnection.beginTransaction).toHaveBeenCalledTimes(1);
@@ -298,7 +327,7 @@ describe('deleteFranchise', () => {
     });
     expect(mockConnection.execute.mock.calls).toEqual([
       ['DELETE FROM store WHERE franchiseId=?', [9]],
-      ['DELETE FROM userRole WHERE objectId=?', [9]],
+      ['DELETE FROM userRole WHERE objectId=? AND role=?', [9, 'franchisee']],
     ]);
     expect(mockConnection.beginTransaction).toHaveBeenCalledTimes(1);
     expect(mockConnection.commit).not.toHaveBeenCalled();
@@ -452,6 +481,15 @@ describe('getUserFranchises', () => {
     expect(mockConnection.execute).toHaveBeenCalledTimes(1);
     expect(mockConnection.execute).toHaveBeenCalledWith(ROLE_ID_SQL, [42]);
     expectUseConnections(1);
+  });
+
+  test('returns an empty list when franchisee object ids are not numeric', async () => {
+    mockConnection.execute.mockResolvedValueOnce([[{ objectId: 'nope' }], []]);
+
+    await expect(DB.getUserFranchises(42)).resolves.toEqual([]);
+
+    expect(mockConnection.execute).toHaveBeenCalledTimes(1);
+    expect(mockConnection.execute).toHaveBeenCalledWith(ROLE_ID_SQL, [42]);
   });
 
   test('loads franchises for an unsanitized list of two ids and fills each one', async () => {
@@ -611,7 +649,7 @@ describe('initializeDatabase', () => {
 
         expect(addUser).toHaveBeenCalledTimes(1);
         expect(addUser).toHaveBeenCalledWith(defaultAdmin);
-        expect(bcrypt.hash.mock.calls).toEqual([['admin', 10]]);
+        expect(bcrypt.hash.mock.calls).toEqual([['admin', 12]]);
         expect(connection.execute.mock.calls).toEqual([
           [SCHEMA_SQL, [config.db.connection.database]],
           ['SELECT id FROM user WHERE email=?', ['a@jwt.com']],

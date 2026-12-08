@@ -13,6 +13,7 @@ jest.mock('../src/database/database.js', () => ({
     isLoggedIn: jest.fn(),
     loginUser: jest.fn(),
     logoutUser: jest.fn(),
+    getUserById: jest.fn(),
   },
 }));
 
@@ -50,6 +51,16 @@ const admin = { id: 1, name: '常用名字', email: 'a@jwt.com', role: Role.Admi
 
 beforeEach(() => {
   global.fetch = jest.fn().mockRejectedValue(new Error('unexpected fetch'));
+  DB.getUserById.mockImplementation(async (id) => {
+    const match = [diner, franchisee, admin].find((user) => user.id === id);
+    if (!match) {
+      const err = new Error('unknown user');
+      err.statusCode = 404;
+      throw err;
+    }
+    return { id: match.id, name: match.name, email: match.email, roles: [{ role: match.role }] };
+  });
+  DB.logoutUser.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -204,6 +215,17 @@ describe('PUT /menu', () => {
     expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
     expect(DB.addMenuItem).not.toHaveBeenCalled();
     expect(DB.getMenu).not.toHaveBeenCalled();
+  });
+
+  test('returns 400 when an admin sends an invalid menu item', async () => {
+    const token = validToken(admin);
+    DB.isLoggedIn.mockResolvedValue(true);
+
+    const res = await request(app).put('/menu').set(authHeader(token)).send({ title: 'x', description: 'y', image: 'https://evil.test/x.png', price: 1 });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ message: 'image must be a local image file name' });
+    expect(DB.addMenuItem).not.toHaveBeenCalled();
   });
 
   test('adds the body as admin and returns the subsequent menu', async () => {
@@ -380,6 +402,18 @@ describe('POST /', () => {
     global.fetch = jest.fn().mockResolvedValue({ ok, status, json });
     return json;
   }
+
+  test('returns 400 when the order has too many items', async () => {
+    const token = validToken(diner);
+    DB.isLoggedIn.mockResolvedValue(true);
+    const items = Array.from({ length: 21 }, (_, index) => ({ menuId: index + 1, description: 'Veggie', price: 0.05 }));
+
+    const res = await request(app).post('/').set(authHeader(token)).send({ franchiseId: 1, storeId: 1, items });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ message: 'order has too many items' });
+    expect(DB.addDinerOrder).not.toHaveBeenCalled();
+  });
 
   test('returns 401 without auth', async () => {
     const res = await request(app).post('/').send(orderReq);
@@ -585,6 +619,7 @@ describe('chaos injection', () => {
 
   afterEach(async () => {
     jest.restoreAllMocks();
+    DB.isLoggedIn.mockResolvedValue(true);
     await request(app).put('/chaos/false').set(authHeader(validToken(admin)));
   });
 
@@ -596,8 +631,17 @@ describe('chaos injection', () => {
   test('non-admin cannot enable chaos', async () => {
     DB.isLoggedIn.mockResolvedValue(true);
     const res = await request(app).put('/chaos/true').set(authHeader(validToken(diner)));
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({ chaos: false });
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ message: 'unauthorized' });
+  });
+
+  test('admin cannot enable chaos when chaos is disabled', async () => {
+    const security = require('../src/security.js');
+    jest.spyOn(security, 'chaosAllowed').mockReturnValue(false);
+    DB.isLoggedIn.mockResolvedValue(true);
+    const res = await request(app).put('/chaos/true').set(authHeader(validToken(admin)));
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ message: 'unauthorized' });
   });
 
   test('admin can enable and disable chaos', async () => {

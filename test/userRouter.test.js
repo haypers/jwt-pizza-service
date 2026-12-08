@@ -14,6 +14,7 @@ jest.mock('../src/database/database.js', () => ({
     loginUser: jest.fn(),
     logoutUser: jest.fn(),
     isLoggedIn: jest.fn(),
+    getUserById: jest.fn(),
   },
 }));
 
@@ -80,6 +81,20 @@ describe('userRouter', () => {
     DB.loginUser.mockReset();
     DB.logoutUser.mockReset();
     DB.isLoggedIn.mockReset();
+    DB.getUserById.mockReset();
+    DB.getUser.mockReset();
+    DB.getUserById.mockImplementation(async (id) => {
+      if (id === diner.id) {
+        return diner;
+      }
+      if (id === admin.id) {
+        return admin;
+      }
+      const err = new Error('unknown user');
+      err.statusCode = 404;
+      throw err;
+    });
+    DB.logoutUser.mockResolvedValue(undefined);
     app = createApp();
   });
 
@@ -112,10 +127,10 @@ describe('userRouter', () => {
       const response = await request(app).get('/api/user/me').set(bearer(token));
 
       expect(response.status).toBe(200);
-      expect(response.body).toEqual(jwt.verify(token, config.jwtSecret));
+      expect(response.body).toEqual({ id: diner.id, name: diner.name, email: diner.email, roles: diner.roles });
       expect(DB.isLoggedIn).toHaveBeenCalledTimes(1);
       expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
-      expectNoUserDbAccess();
+      expect(DB.getUserById).toHaveBeenCalledWith(diner.id);
     });
   });
 
@@ -156,15 +171,22 @@ describe('userRouter', () => {
         roles: [{ role: 'diner' }],
       };
       DB.isLoggedIn.mockResolvedValue(true);
+      DB.getUser.mockResolvedValue(diner);
       DB.updateUser.mockResolvedValue(updatedUser);
       DB.loginUser.mockResolvedValue(undefined);
       const token = signUser(diner);
-      const body = { name: 'updated diner', email: 'updated@jwt.com', password: 'new-secret' };
+      const body = {
+        name: 'updated diner',
+        email: 'updated@jwt.com',
+        password: 'correct-horse',
+        currentPassword: 'old-password-1',
+      };
 
       const response = await request(app).put(`/api/user/${diner.id}`).set(bearer(token)).send(body);
 
       expect(response.status).toBe(200);
       expect(response.body.user).toEqual(updatedUser);
+      expect(DB.getUser).toHaveBeenCalledWith(diner.email, 'old-password-1');
       expect(DB.updateUser).toHaveBeenCalledTimes(1);
       expect(DB.updateUser).toHaveBeenCalledWith(diner.id, body.name, body.email, body.password);
       expect(DB.updateUser.mock.calls[0][0]).not.toBe(updatedUser.id);
@@ -174,7 +196,7 @@ describe('userRouter', () => {
       expect(DB.loginUser.mock.calls[0][0]).not.toBe(diner.id);
     });
 
-    test('gives an admin a token and login for the updated user, not the admin', async () => {
+    test('does not issue a token when an admin updates another user', async () => {
       const updatedUser = {
         id: 77,
         name: 'renamed diner',
@@ -185,72 +207,54 @@ describe('userRouter', () => {
       DB.updateUser.mockResolvedValue(updatedUser);
       DB.loginUser.mockResolvedValue(undefined);
       const token = signUser(admin);
-      const body = { name: 'renamed diner', email: 'renamed@jwt.com', password: 'changed' };
+      const body = { name: 'renamed diner', email: 'renamed@jwt.com', password: 'correct-horse' };
 
       const response = await request(app).put(`/api/user/${diner.id}`).set(bearer(token)).send(body);
 
       expect(response.status).toBe(200);
-      expect(response.body.user).toEqual(updatedUser);
+      expect(response.body).toEqual({ user: updatedUser });
+      expect(response.body.token).toBeUndefined();
       expect(DB.updateUser).toHaveBeenCalledTimes(1);
       expect(DB.updateUser).toHaveBeenCalledWith(diner.id, body.name, body.email, body.password);
-      expect(DB.updateUser.mock.calls[0][0]).not.toBe(admin.id);
-      expect(DB.updateUser.mock.calls[0][0]).not.toBe(updatedUser.id);
-
-      expect(jwt.verify(response.body.token, config.jwtSecret)).toEqual(tokenPayload(updatedUser));
-      expect(DB.loginUser).toHaveBeenCalledTimes(1);
-      expect(DB.loginUser).toHaveBeenCalledWith(updatedUser.id, response.body.token);
-      expect(DB.loginUser.mock.calls[0][0]).not.toBe(admin.id);
-      expect(DB.loginUser.mock.calls[0][0]).not.toBe(diner.id);
+      expect(DB.getUser).not.toHaveBeenCalled();
+      expect(DB.loginUser).not.toHaveBeenCalled();
     });
 
-    test('passes NaN to updateUser when an admin sends a non-numeric user id', async () => {
-      const updatedUser = {
-        id: 77,
-        name: 'renamed diner',
-        email: 'renamed@jwt.com',
-        roles: [{ role: 'diner' }],
-      };
+    test('rejects a non-numeric user id', async () => {
       DB.isLoggedIn.mockResolvedValue(true);
-      DB.updateUser.mockResolvedValue(updatedUser);
-      DB.loginUser.mockResolvedValue(undefined);
       const token = signUser(admin);
-      const body = { name: 'renamed diner', email: 'renamed@jwt.com', password: 'changed' };
 
-      const response = await request(app).put('/api/user/abc').set(bearer(token)).send(body);
+      const response = await request(app)
+        .put('/api/user/abc')
+        .set(bearer(token))
+        .send({ name: 'renamed diner', email: 'renamed@jwt.com' });
 
-      expect(response.status).toBe(200);
-      expect(DB.updateUser).toHaveBeenCalledTimes(1);
-      const [userId, name, email, password] = DB.updateUser.mock.calls[0];
-      expect(userId).toBeNaN();
-      expect(name).toBe(body.name);
-      expect(email).toBe(body.email);
-      expect(password).toBe(body.password);
-      expect(DB.loginUser).toHaveBeenCalledWith(updatedUser.id, response.body.token);
-      expect(jwt.verify(response.body.token, config.jwtSecret)).toEqual(tokenPayload(updatedUser));
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ message: 'invalid user id' });
+      expect(DB.updateUser).not.toHaveBeenCalled();
+      expect(DB.loginUser).not.toHaveBeenCalled();
     });
 
-    test('returns 403 and does not call updateUser when a non-admin sends a non-numeric user id', async () => {
+    test('returns 400 when a non-admin sends a non-numeric user id', async () => {
       DB.isLoggedIn.mockResolvedValue(true);
       const token = signUser(diner);
 
       const response = await request(app)
         .put('/api/user/abc')
         .set(bearer(token))
-        .send({ name: 'nope', email: 'nope@jwt.com', password: 'nope' });
+        .send({ name: 'nope', email: 'nope@jwt.com' });
 
-      expect(response.status).toBe(403);
-      expect(response.body).toEqual({ message: 'unauthorized' });
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ message: 'invalid user id' });
       expect(DB.updateUser).not.toHaveBeenCalled();
       expect(DB.loginUser).not.toHaveBeenCalled();
     });
 
     test.each([
-      ['name is omitted', { email: 'kept@jwt.com', password: 'secret' }, undefined, 'kept@jwt.com', 'secret'],
-      ['email is omitted', { name: 'kept name', password: 'secret' }, 'kept name', undefined, 'secret'],
-      ['password is omitted', { name: 'kept name', email: 'kept@jwt.com' }, 'kept name', 'kept@jwt.com', undefined],
+      ['password is omitted', { name: 'kept name', email: 'd@jwt.com' }, 'kept name', 'd@jwt.com', undefined],
       ['name, email, and password are omitted', {}, undefined, undefined, undefined],
     ])(
-      'does not validate the body when %s and still sends those values to updateUser',
+      'does not require a password when %s and still sends those values to updateUser',
       async (_label, body, name, email, password) => {
         const updatedUser = {
           id: 50,
@@ -273,6 +277,88 @@ describe('userRouter', () => {
       }
     );
 
+    test('requires the current password when the caller changes their password', async () => {
+      DB.isLoggedIn.mockResolvedValue(true);
+      const token = signUser(diner);
+
+      const response = await request(app)
+        .put(`/api/user/${diner.id}`)
+        .set(bearer(token))
+        .send({ password: 'correct-horse' });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ message: 'current password is required' });
+      expect(DB.updateUser).not.toHaveBeenCalled();
+    });
+
+    test('requires the current password when the caller changes their email', async () => {
+      DB.isLoggedIn.mockResolvedValue(true);
+      const token = signUser(diner);
+
+      const response = await request(app)
+        .put(`/api/user/${diner.id}`)
+        .set(bearer(token))
+        .send({ email: 'new-diner@jwt.com' });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ message: 'current password is required' });
+      expect(DB.getUser).not.toHaveBeenCalled();
+      expect(DB.updateUser).not.toHaveBeenCalled();
+    });
+
+    test('updates email when the current password is correct', async () => {
+      const updatedUser = {
+        id: diner.id,
+        name: diner.name,
+        email: 'new-diner@jwt.com',
+        roles: diner.roles,
+      };
+      DB.isLoggedIn.mockResolvedValue(true);
+      DB.getUser.mockResolvedValue(diner);
+      DB.updateUser.mockResolvedValue(updatedUser);
+      DB.loginUser.mockResolvedValue(undefined);
+      const token = signUser(diner);
+
+      const response = await request(app)
+        .put(`/api/user/${diner.id}`)
+        .set(bearer(token))
+        .send({ email: 'new-diner@jwt.com', currentPassword: 'old-password-1' });
+
+      expect(response.status).toBe(200);
+      expect(response.body.user).toEqual(updatedUser);
+      expect(DB.getUser).toHaveBeenCalledWith(diner.email, 'old-password-1');
+      expect(DB.updateUser).toHaveBeenCalledWith(diner.id, undefined, 'new-diner@jwt.com', undefined);
+    });
+
+    test('rejects a short password on update', async () => {
+      DB.isLoggedIn.mockResolvedValue(true);
+      const token = signUser(diner);
+
+      const response = await request(app)
+        .put(`/api/user/${diner.id}`)
+        .set(bearer(token))
+        .send({ password: 'short', currentPassword: 'old-password-1' });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ message: 'password must be at least 12 characters' });
+      expect(DB.updateUser).not.toHaveBeenCalled();
+    });
+
+    test('rejects an incorrect current password', async () => {
+      DB.isLoggedIn.mockResolvedValue(true);
+      DB.getUser.mockRejectedValue(new Error('unknown user'));
+      const token = signUser(diner);
+
+      const response = await request(app)
+        .put(`/api/user/${diner.id}`)
+        .set(bearer(token))
+        .send({ password: 'correct-horse', currentPassword: 'wrong-password' });
+
+      expect(response.status).toBe(401);
+      expect(response.body).toEqual({ message: 'invalid email or password' });
+      expect(DB.updateUser).not.toHaveBeenCalled();
+    });
+
     test('returns 403 unauthorized when a non-admin updates a different user', async () => {
       DB.isLoggedIn.mockResolvedValue(true);
       const token = signUser(diner);
@@ -293,33 +379,35 @@ describe('userRouter', () => {
       const dbError = new Error('email already used');
       dbError.statusCode = 409;
       DB.isLoggedIn.mockResolvedValue(true);
+      DB.getUser.mockResolvedValue(diner);
       DB.updateUser.mockRejectedValue(dbError);
       const token = signUser(diner);
 
       const response = await request(app)
         .put(`/api/user/${diner.id}`)
         .set(bearer(token))
-        .send({ name: diner.name, email: 'taken@jwt.com', password: 'secret' });
+        .send({ name: diner.name, email: 'taken@jwt.com', currentPassword: 'old-password-1' });
 
       expect(response.status).toBe(409);
       expect(response.body).toEqual({ message: 'email already used' });
-      expect(DB.updateUser).toHaveBeenCalledWith(diner.id, diner.name, 'taken@jwt.com', 'secret');
+      expect(DB.updateUser).toHaveBeenCalledWith(diner.id, diner.name, 'taken@jwt.com', undefined);
       expect(DB.loginUser).not.toHaveBeenCalled();
     });
 
     test('uses 500 when a rejected update has no statusCode', async () => {
       DB.isLoggedIn.mockResolvedValue(true);
+      DB.getUser.mockResolvedValue(diner);
       DB.updateUser.mockRejectedValue(new Error('connection lost'));
       const token = signUser(diner);
 
       const response = await request(app)
         .put(`/api/user/${diner.id}`)
         .set(bearer(token))
-        .send({ name: 'n', email: 'e@jwt.com', password: 'p' });
+        .send({ name: 'n', email: 'e@jwt.com', currentPassword: 'old-password-1' });
 
       expect(response.status).toBe(500);
       expect(response.body).toEqual({ message: 'connection lost' });
-      expect(DB.updateUser).toHaveBeenCalledWith(diner.id, 'n', 'e@jwt.com', 'p');
+      expect(DB.updateUser).toHaveBeenCalledWith(diner.id, 'n', 'e@jwt.com', undefined);
       expect(DB.loginUser).not.toHaveBeenCalled();
     });
 
@@ -335,8 +423,14 @@ describe('userRouter', () => {
       DB.isLoggedIn.mockResolvedValue(true);
       DB.updateUser.mockResolvedValue(updatedUser);
       DB.loginUser.mockRejectedValue(loginError);
+      DB.getUser.mockResolvedValue(diner);
       const token = signUser(diner);
-      const body = { name: 'updated diner', email: 'updated@jwt.com', password: 'new-secret' };
+      const body = {
+        name: 'updated diner',
+        email: 'updated@jwt.com',
+        password: 'correct-horse',
+        currentPassword: 'old-password-1',
+      };
 
       const response = await request(app).put(`/api/user/${diner.id}`).set(bearer(token)).send(body);
 
@@ -371,6 +465,17 @@ describe('userRouter', () => {
       expect(response.status).toBe(403);
       expect(response.body).toEqual({ message: 'unauthorized' });
       expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
+      expect(DB.deleteUser).not.toHaveBeenCalled();
+    });
+
+    test('rejects a non-numeric user id on delete', async () => {
+      DB.isLoggedIn.mockResolvedValue(true);
+      const token = signUser(admin);
+
+      const response = await request(app).delete('/api/user/abc').set(bearer(token));
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ message: 'invalid user id' });
       expect(DB.deleteUser).not.toHaveBeenCalled();
     });
 

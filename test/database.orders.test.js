@@ -21,6 +21,7 @@ const ORDER_ITEMS_SELECT = 'SELECT id, menuId, description, price FROM orderItem
 const DINER_ORDER_INSERT = 'INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())';
 const ORDER_ITEM_INSERT = 'INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)';
 const MENU_ITEM_SELECT = 'SELECT id, description, price FROM menu WHERE id=?';
+const STORE_SELECT = 'SELECT id FROM store WHERE id=? AND franchiseId=?';
 
 function orderListSql(page) {
   const offset = (page - 1) * [config.db.listPerPage];
@@ -201,16 +202,18 @@ describe('addDinerOrder', () => {
       items: [{ menuId: 9, description: 'Veggie', price: 0.003 }],
     };
     connection.execute
+      .mockResolvedValueOnce([[{ id: 3 }], []])
       .mockResolvedValueOnce([{ insertId: 7 }, undefined])
       .mockResolvedValueOnce([[{ id: 99, description: 'Veggie', price: 0.003 }], []])
       .mockResolvedValueOnce([{ insertId: 15 }, undefined]);
 
     const result = await DB.addDinerOrder(user, order);
 
-    expect(connection.execute).toHaveBeenCalledTimes(3);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, DINER_ORDER_INSERT, [user.id, order.franchiseId, order.storeId]);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, MENU_ITEM_SELECT, [9]);
-    expect(connection.execute).toHaveBeenNthCalledWith(3, ORDER_ITEM_INSERT, [7, 99, 'Veggie', 0.003]);
+    expect(connection.execute).toHaveBeenCalledTimes(4);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, STORE_SELECT, [3, 2]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, DINER_ORDER_INSERT, [user.id, order.franchiseId, order.storeId]);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, MENU_ITEM_SELECT, [9]);
+    expect(connection.execute).toHaveBeenNthCalledWith(4, ORDER_ITEM_INSERT, [7, 99, 'Veggie', 0.003]);
     expect(result).toEqual({ ...order, items: [{ menuId: 99, description: 'Veggie', price: 0.003 }], id: 7 });
     expect(order.id).toBeUndefined();
     expect(connection.end).toHaveBeenCalledTimes(1);
@@ -227,6 +230,7 @@ describe('addDinerOrder', () => {
       ],
     };
     connection.execute
+      .mockResolvedValueOnce([[{ id: 3 }], []])
       .mockResolvedValueOnce([{ insertId: 7 }, undefined])
       .mockResolvedValueOnce([[{ id: 21, description: 'Veggie', price: 0.003 }], []])
       .mockResolvedValueOnce([{ insertId: 15 }, undefined])
@@ -235,12 +239,13 @@ describe('addDinerOrder', () => {
 
     const result = await DB.addDinerOrder(user, order);
 
-    expect(connection.execute).toHaveBeenCalledTimes(5);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, DINER_ORDER_INSERT, [5, 2, 3]);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, MENU_ITEM_SELECT, [9]);
-    expect(connection.execute).toHaveBeenNthCalledWith(3, ORDER_ITEM_INSERT, [7, 21, 'Veggie', 0.003]);
-    expect(connection.execute).toHaveBeenNthCalledWith(4, MENU_ITEM_SELECT, [8]);
-    expect(connection.execute).toHaveBeenNthCalledWith(5, ORDER_ITEM_INSERT, [7, 22, 'Pepperoni', 0.004]);
+    expect(connection.execute).toHaveBeenCalledTimes(6);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, STORE_SELECT, [3, 2]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, DINER_ORDER_INSERT, [5, 2, 3]);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, MENU_ITEM_SELECT, [9]);
+    expect(connection.execute).toHaveBeenNthCalledWith(4, ORDER_ITEM_INSERT, [7, 21, 'Veggie', 0.003]);
+    expect(connection.execute).toHaveBeenNthCalledWith(5, MENU_ITEM_SELECT, [8]);
+    expect(connection.execute).toHaveBeenNthCalledWith(6, ORDER_ITEM_INSERT, [7, 22, 'Pepperoni', 0.004]);
     expect(result).toEqual({
       ...order,
       items: [
@@ -252,7 +257,7 @@ describe('addDinerOrder', () => {
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
 
-  test('throws No ID found when a menu id is missing and still ends the connection', async () => {
+  test('throws unknown menu item when a menu id is missing and still ends the connection', async () => {
     const user = { id: 5 };
     const order = {
       franchiseId: 2,
@@ -260,14 +265,16 @@ describe('addDinerOrder', () => {
       items: [{ menuId: 404, description: 'Missing', price: 1 }],
     };
     connection.execute
+      .mockResolvedValueOnce([[{ id: 3 }], []])
       .mockResolvedValueOnce([{ insertId: 7 }, undefined])
       .mockResolvedValueOnce([[], []]);
 
-    await expect(DB.addDinerOrder(user, order)).rejects.toThrow(new Error('No ID found'));
+    await expect(DB.addDinerOrder(user, order)).rejects.toMatchObject({ message: 'unknown menu item', statusCode: 400 });
 
-    expect(connection.execute).toHaveBeenCalledTimes(2);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, DINER_ORDER_INSERT, [5, 2, 3]);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, MENU_ITEM_SELECT, [404]);
+    expect(connection.execute).toHaveBeenCalledTimes(3);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, STORE_SELECT, [3, 2]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, DINER_ORDER_INSERT, [5, 2, 3]);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, MENU_ITEM_SELECT, [404]);
     expect(connection.execute.mock.calls.some((call) => String(call[0]).includes('INSERT INTO orderItem'))).toBe(false);
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
@@ -283,18 +290,20 @@ describe('addDinerOrder', () => {
       ],
     };
     connection.execute
+      .mockResolvedValueOnce([[{ id: 3 }], []])
       .mockResolvedValueOnce([{ insertId: 7 }, undefined])
       .mockResolvedValueOnce([[{ id: 21, description: 'Veggie', price: 0.003 }], []])
       .mockResolvedValueOnce([{ insertId: 15 }, undefined])
       .mockResolvedValueOnce([[], []]);
 
-    await expect(DB.addDinerOrder(user, order)).rejects.toThrow(new Error('No ID found'));
+    await expect(DB.addDinerOrder(user, order)).rejects.toMatchObject({ message: 'unknown menu item', statusCode: 400 });
 
-    expect(connection.execute).toHaveBeenCalledTimes(4);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, DINER_ORDER_INSERT, [5, 2, 3]);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, MENU_ITEM_SELECT, [9]);
-    expect(connection.execute).toHaveBeenNthCalledWith(3, ORDER_ITEM_INSERT, [7, 21, 'Veggie', 0.003]);
-    expect(connection.execute).toHaveBeenNthCalledWith(4, MENU_ITEM_SELECT, [404]);
+    expect(connection.execute).toHaveBeenCalledTimes(5);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, STORE_SELECT, [3, 2]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, DINER_ORDER_INSERT, [5, 2, 3]);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, MENU_ITEM_SELECT, [9]);
+    expect(connection.execute).toHaveBeenNthCalledWith(4, ORDER_ITEM_INSERT, [7, 21, 'Veggie', 0.003]);
+    expect(connection.execute).toHaveBeenNthCalledWith(5, MENU_ITEM_SELECT, [404]);
     expect(connection.execute.mock.calls.filter((call) => call[0] === ORDER_ITEM_INSERT)).toHaveLength(1);
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
@@ -308,16 +317,56 @@ describe('addDinerOrder', () => {
     };
     const failure = new Error('order item insert failed');
     connection.execute
+      .mockResolvedValueOnce([[{ id: 3 }], []])
       .mockResolvedValueOnce([{ insertId: 7 }, undefined])
       .mockResolvedValueOnce([[{ id: 99, description: 'Veggie', price: 0.003 }], []])
       .mockRejectedValueOnce(failure);
 
     await expect(DB.addDinerOrder(user, order)).rejects.toBe(failure);
 
-    expect(connection.execute).toHaveBeenCalledTimes(3);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, DINER_ORDER_INSERT, [5, 2, 3]);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, MENU_ITEM_SELECT, [9]);
-    expect(connection.execute).toHaveBeenNthCalledWith(3, ORDER_ITEM_INSERT, [7, 99, 'Veggie', 0.003]);
+    expect(connection.execute).toHaveBeenCalledTimes(4);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, STORE_SELECT, [3, 2]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, DINER_ORDER_INSERT, [5, 2, 3]);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, MENU_ITEM_SELECT, [9]);
+    expect(connection.execute).toHaveBeenNthCalledWith(4, ORDER_ITEM_INSERT, [7, 99, 'Veggie', 0.003]);
+    expect(connection.end).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejects an order with too many items before looking up the store', async () => {
+    const items = Array.from({ length: 21 }, (_, index) => ({ menuId: index + 1, description: 'Veggie', price: 0.003 }));
+
+    await expect(DB.addDinerOrder({ id: 5 }, { franchiseId: 2, storeId: 3, items })).rejects.toMatchObject({
+      message: 'order has too many items',
+      statusCode: 400,
+    });
+
+    expect(connection.execute).not.toHaveBeenCalled();
+    expect(connection.end).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejects an order for an unknown store', async () => {
+    connection.execute.mockResolvedValueOnce([[], []]);
+
+    await expect(
+      DB.addDinerOrder({ id: 5 }, { franchiseId: 2, storeId: 3, items: [{ menuId: 1, description: 'Veggie', price: 0.003 }] }),
+    ).rejects.toMatchObject({
+      message: 'unknown store',
+      statusCode: 400,
+    });
+
+    expect(connection.execute).toHaveBeenCalledWith(STORE_SELECT, [3, 2]);
+    expect(connection.end).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejects an order with a non-integer store id', async () => {
+    await expect(
+      DB.addDinerOrder({ id: 5 }, { franchiseId: 2, storeId: 'nope', items: [{ menuId: 1, description: 'Veggie', price: 0.003 }] }),
+    ).rejects.toMatchObject({
+      message: 'unknown store',
+      statusCode: 400,
+    });
+
+    expect(connection.execute).not.toHaveBeenCalled();
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
 
@@ -333,13 +382,14 @@ describe('addDinerOrder', () => {
 
   test('propagates a dinerOrder insert failure and still ends the connection', async () => {
     const failure = new Error('diner order insert failed');
-    connection.execute.mockRejectedValueOnce(failure);
+    connection.execute.mockResolvedValueOnce([[{ id: 3 }], []]).mockRejectedValueOnce(failure);
 
     await expect(
       DB.addDinerOrder({ id: 5 }, { franchiseId: 2, storeId: 3, items: [{ menuId: 1, description: 'Veggie', price: 0.003 }] }),
     ).rejects.toBe(failure);
 
-    expect(connection.execute).toHaveBeenCalledWith(DINER_ORDER_INSERT, [5, 2, 3]);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, STORE_SELECT, [3, 2]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, DINER_ORDER_INSERT, [5, 2, 3]);
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
 });

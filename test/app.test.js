@@ -9,6 +9,7 @@ jest.mock('../src/database/database.js', () => ({
     loginUser: jest.fn(),
     logoutUser: jest.fn(),
     isLoggedIn: jest.fn(),
+    getUserById: jest.fn(),
     getMenu: jest.fn(),
     addMenuItem: jest.fn(),
     getOrders: jest.fn(),
@@ -130,6 +131,8 @@ describe('HTTP shell', () => {
     expect(res.headers['access-control-allow-credentials']).toBe('true');
     expect(res.headers['x-content-type-options']).toBe('nosniff');
     expect(res.headers['x-frame-options']).toBe('DENY');
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['x-powered-by']).toBeUndefined();
   });
 
   test('CORS does not reflect an unknown Origin', async () => {
@@ -177,7 +180,7 @@ describe('HTTP shell', () => {
 
     expect(res.status).toBe(500);
     expect(res.headers['content-type']).toMatch(/application\/json/);
-    expect(res.body).toEqual({ message: 'database offline' });
+    expect(res.body).toEqual({ message: 'unexpected error' });
   });
 
   test('error handler ignores err.status when statusCode is absent', async () => {
@@ -189,7 +192,7 @@ describe('HTTP shell', () => {
 
     expect(res.status).toBe(500);
     expect(res.headers['content-type']).toMatch(/application\/json/);
-    expect(res.body).toEqual({ message: 'teapot' });
+    expect(res.body).toEqual({ message: 'unexpected error' });
   });
 
   test('invalid JSON reaches the error handler with the parser statusCode', async () => {
@@ -198,7 +201,7 @@ describe('HTTP shell', () => {
     expect(res.status).toBe(400);
     expect(res.headers['content-type']).toMatch(/application\/json/);
     expect(res.body).toEqual({
-      message: "Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+      message: 'invalid json',
     });
   });
 });
@@ -424,11 +427,29 @@ describe('init.js', () => {
     expect(addUser).not.toHaveBeenCalled();
   });
 
+  test('rejects a short admin password', () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const exit = blockProcessExit();
+    process.argv = ['node', 'init.js', 'Ada', 'ada@jwt.com', 'short'];
+    let addUser;
+
+    expect(() => {
+      jest.isolateModules(() => {
+        addUser = require('../src/database/database.js').DB.addUser;
+        require('../src/init.js');
+      });
+    }).toThrow('process.exit:1');
+
+    expect(log).toHaveBeenCalledWith('password must be at least 12 characters');
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(addUser).not.toHaveBeenCalled();
+  });
+
   test('creates an admin from name, email, and password and logs the result', async () => {
     const created = { id: 7, name: 'Ada', email: 'ada@jwt.com', roles: [{ role: Role.Admin }] };
     const log = jest.spyOn(console, 'log').mockImplementation(() => {});
     const exit = blockProcessExit();
-    process.argv = ['node', 'init.js', 'Ada', 'ada@jwt.com', 'analytical'];
+    process.argv = ['node', 'init.js', 'Ada', 'ada@jwt.com', 'correct-horse'];
     let addUser;
 
     jest.isolateModules(() => {
@@ -442,7 +463,7 @@ describe('init.js', () => {
     expect(addUser).toHaveBeenCalledWith({
       name: 'Ada',
       email: 'ada@jwt.com',
-      password: 'analytical',
+      password: 'correct-horse',
       roles: [{ role: Role.Admin }],
     });
 
