@@ -92,11 +92,13 @@ function connectionForInit(exists) {
   return connection;
 }
 
-function loadIsolatedDatabase(createConnection) {
+function loadIsolatedDatabase(createConnection, configOverrides = {}) {
   mysql.createConnection.mockReset();
   mysql.createConnection.mockImplementation(createConnection);
   let exported;
   jest.isolateModules(() => {
+    const isolatedConfig = require('../src/config.js');
+    Object.assign(isolatedConfig, configOverrides);
     exported = require('../src/database/database.js');
   });
   return exported.DB;
@@ -619,7 +621,7 @@ describe('initializeDatabase', () => {
       roles: [{ role: 'admin' }],
     };
     await withConsole(async ({ log, error }) => {
-      const db = loadIsolatedDatabase(async () => connection);
+      const db = loadIsolatedDatabase(async () => connection, { seedDefaultAdmin: true });
       const addUser = jest.spyOn(db, 'addUser');
       try {
         let startedAdmin;
@@ -661,6 +663,24 @@ describe('initializeDatabase', () => {
         expect(connection.end).toHaveBeenCalledTimes(2);
         expect(log).toHaveBeenCalledWith('Database does not exist, creating it');
         expect(log).toHaveBeenCalledWith('Successfully created database');
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        addUser.mockRestore();
+      }
+    });
+  });
+
+  test('does not seed the default admin when seedDefaultAdmin is false', async () => {
+    const connection = connectionForInit(false);
+    await withConsole(async ({ log, error }) => {
+      const db = loadIsolatedDatabase(async () => connection, { seedDefaultAdmin: false });
+      const addUser = jest.spyOn(db, 'addUser');
+      try {
+        await db.initialized;
+        await flushPromises();
+        expect(addUser).not.toHaveBeenCalled();
+        expect(bcrypt.hash).not.toHaveBeenCalled();
+        expect(log).toHaveBeenCalledWith('Database does not exist, creating it');
         expect(error).not.toHaveBeenCalled();
       } finally {
         addUser.mockRestore();

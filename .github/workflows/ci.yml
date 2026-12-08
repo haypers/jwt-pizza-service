@@ -57,7 +57,7 @@ jobs:
             },
             corsOrigins: ['https://pizza.ofthegoverned.com'],
             allowChaos: false,
-            seedDefaultAdmin: false,
+            seedDefaultAdmin: true,
             metrics: {
               source: 'jwt-pizza-service',
               endpointUrl: '${{ secrets.METRICS_ENDPOINT_URL }}',
