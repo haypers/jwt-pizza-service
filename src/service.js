@@ -7,20 +7,16 @@ const version = require('./version.json');
 const config = require('./config.js');
 const metrics = require('./metrics.js');
 const logger = require('./logger.js');
+const { corsAndHeaders } = require('./security.js');
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(metrics.requestTracker);
-app.use(express.json());
+app.use(express.json({ limit: '32kb' }));
+app.use(corsAndHeaders);
 app.use(setAuthUser);
 app.use(logger.requestContext);
 app.use(logger.httpLogger);
-app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  next();
-});
 
 const apiRouter = express.Router();
 app.use('/api', apiRouter);
@@ -33,7 +29,7 @@ apiRouter.use('/docs', (req, res) => {
   res.json({
     version: version.version,
     endpoints: [...authRouter.docs, ...userRouter.docs, ...orderRouter.docs, ...franchiseRouter.docs],
-    config: { factory: config.factory.url, db: config.db.connection.host },
+    config: { factory: config.factory.url },
   });
 });
 
@@ -53,7 +49,7 @@ app.use('*', (req, res) => {
 // Default error handler for all exceptions and errors.
 app.use((err, req, res, next) => {
   logger.unhandledErrorLogger(err, req);
-  res.status(err.statusCode ?? 500).json({ message: err.message, stack: err.stack });
+  res.status(err.statusCode ?? 500).json({ message: err.message });
   next();
 });
 

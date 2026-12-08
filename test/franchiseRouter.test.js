@@ -420,40 +420,54 @@ describe('franchiseRouter', () => {
   });
 
   describe('DELETE /:franchiseId', () => {
-    // Current behavior: this route does not call authenticateToken. Adding it
-    // would turn the anonymous request into 401 and skip deleteFranchise.
-    test('lets an anonymous caller delete a franchise because the route does not authenticate', async () => {
+    test('returns 401 when an anonymous caller tries to delete a franchise', async () => {
+      const response = await request(app).delete('/1');
+
+      expect(response.status).toBe(401);
+      expect(response.body).toEqual({ message: 'unauthorized' });
+      expect(DB.deleteFranchise).not.toHaveBeenCalled();
+      expect(DB.isLoggedIn).not.toHaveBeenCalled();
+    });
+
+    test('returns 401 when a bearer token is present but not a logged-in session', async () => {
+      DB.isLoggedIn.mockResolvedValue(false);
+      const token = signUser(admin);
+
+      const response = await request(app).delete('/9').set(bearer(token));
+
+      expect(response.status).toBe(401);
+      expect(response.body).toEqual({ message: 'unauthorized' });
+      expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
+      expect(DB.deleteFranchise).not.toHaveBeenCalled();
+    });
+
+    test('returns 403 when a diner tries to delete a franchise', async () => {
+      const token = login(diner);
+
+      const response = await request(app).delete('/1').set(bearer(token));
+
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'unable to delete a franchise' });
+      expect(DB.deleteFranchise).not.toHaveBeenCalled();
+    });
+
+    test('lets an admin delete a franchise', async () => {
+      const token = login(admin);
       DB.deleteFranchise.mockResolvedValue(undefined);
 
-      const response = await request(app).delete('/1');
+      const response = await request(app).delete('/1').set(bearer(token));
 
       expect(response.status).toBe(200);
       expect(response.body).toEqual({ message: 'franchise deleted' });
       expect(DB.deleteFranchise).toHaveBeenCalledTimes(1);
       expect(DB.deleteFranchise).toHaveBeenCalledWith(1);
-      expect(DB.isLoggedIn).not.toHaveBeenCalled();
-      expect(DB.getFranchise).not.toHaveBeenCalled();
-    });
-
-    test('still deletes when a bearer token is present but not a logged-in session', async () => {
-      DB.isLoggedIn.mockResolvedValue(false);
-      DB.deleteFranchise.mockResolvedValue(undefined);
-      const token = signUser(diner);
-
-      const response = await request(app).delete('/9').set(bearer(token));
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({ message: 'franchise deleted' });
-      expect(DB.isLoggedIn).toHaveBeenCalledWith(token);
-      expect(DB.deleteFranchise).toHaveBeenCalledTimes(1);
-      expect(DB.deleteFranchise).toHaveBeenCalledWith(9);
-      expect(DB.getFranchise).not.toHaveBeenCalled();
     });
 
     test('passes the franchise id through Number', async () => {
+      const token = login(admin);
       DB.deleteFranchise.mockResolvedValue(undefined);
 
-      const response = await request(app).delete('/08');
+      const response = await request(app).delete('/08').set(bearer(token));
 
       expect(response.status).toBe(200);
       expect(response.body).toEqual({ message: 'franchise deleted' });
@@ -461,30 +475,32 @@ describe('franchiseRouter', () => {
     });
 
     test('passes NaN to deleteFranchise when franchiseId is not numeric', async () => {
+      const token = login(admin);
       DB.deleteFranchise.mockResolvedValue(undefined);
 
-      const response = await request(app).delete('/nope');
+      const response = await request(app).delete('/nope').set(bearer(token));
 
       expect(response.status).toBe(200);
       expect(response.body).toEqual({ message: 'franchise deleted' });
       expect(DB.deleteFranchise).toHaveBeenCalledTimes(1);
       expect(DB.deleteFranchise.mock.calls[0][0]).toBeNaN();
-      expect(DB.isLoggedIn).not.toHaveBeenCalled();
     });
 
     test('returns the rejected deleteFranchise status and message', async () => {
+      const token = login(admin);
       DB.deleteFranchise.mockRejectedValue(rejection('unable to delete franchise', 500));
 
-      const response = await request(app).delete('/1');
+      const response = await request(app).delete('/1').set(bearer(token));
 
       expect(response.status).toBe(500);
       expect(response.body).toEqual({ message: 'unable to delete franchise' });
     });
 
     test('returns a non-500 status when deleteFranchise rejects with one', async () => {
+      const token = login(admin);
       DB.deleteFranchise.mockRejectedValue(rejection('franchise is locked', 409));
 
-      const response = await request(app).delete('/2');
+      const response = await request(app).delete('/2').set(bearer(token));
 
       expect(response.status).toBe(409);
       expect(response.body).toEqual({ message: 'franchise is locked' });

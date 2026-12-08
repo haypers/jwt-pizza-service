@@ -17,8 +17,11 @@ const { Role, DB } = require('../src/database/database.js');
 
 const INSERT_USER = 'INSERT INTO user (name, email, password) VALUES (?, ?, ?)';
 const INSERT_USER_ROLE = 'INSERT INTO userRole (userId, role, objectId) VALUES (?, ?, ?)';
+const SELECT_EMAIL = 'SELECT id FROM user WHERE email=?';
 const SELECT_USER = 'SELECT * FROM user WHERE email=?';
+const SELECT_USER_BY_ID = 'SELECT * FROM user WHERE id=?';
 const SELECT_ROLES = 'SELECT * FROM userRole WHERE userId=?';
+const DELETE_AUTH_USER = 'DELETE FROM auth WHERE userId=?';
 const SELECT_FRANCHISE_ID = 'SELECT id FROM franchise WHERE name=?';
 const INSERT_AUTH = 'INSERT INTO auth (token, userId) VALUES (?, ?) ON DUPLICATE KEY UPDATE token=token';
 const SELECT_AUTH = 'SELECT userId FROM auth WHERE token=?';
@@ -65,6 +68,7 @@ describe('addUser', () => {
       roles: [{ role: Role.Diner }],
     };
     connection.execute
+      .mockResolvedValueOnce([[], []])
       .mockResolvedValueOnce([{ insertId: 7 }, undefined])
       .mockResolvedValueOnce([{ insertId: 1 }, undefined]);
 
@@ -73,9 +77,10 @@ describe('addUser', () => {
     expect(bcrypt.hash).toHaveBeenCalledTimes(1);
     expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
     expect(connection.query).toHaveBeenCalledWith('USE pizza');
-    expect(connection.execute).toHaveBeenCalledTimes(2);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER_ROLE, [7, Role.Diner, 0]);
+    expect(connection.execute).toHaveBeenCalledTimes(3);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['ada@jwt.com']);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, INSERT_USER_ROLE, [7, Role.Diner, 0]);
     expect(result).toEqual({
       name: 'Ada',
       email: 'ada@jwt.com',
@@ -83,6 +88,24 @@ describe('addUser', () => {
       id: 7,
       password: undefined,
     });
+    expect(connection.end).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejects a duplicate email before hashing or inserting', async () => {
+    const user = {
+      name: 'Ada',
+      email: 'ada@jwt.com',
+      password: 'secret',
+      roles: [{ role: Role.Diner }],
+    };
+    connection.execute.mockResolvedValueOnce([[{ id: 3 }], []]);
+
+    const error = await DB.addUser(user).catch((err) => err);
+
+    expect(error).toMatchObject({ message: 'email already registered', statusCode: 409 });
+    expect(bcrypt.hash).not.toHaveBeenCalled();
+    expect(connection.execute).toHaveBeenCalledTimes(1);
+    expect(connection.execute).toHaveBeenCalledWith(SELECT_EMAIL, ['ada@jwt.com']);
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
 
@@ -94,6 +117,7 @@ describe('addUser', () => {
       roles: [{ role: Role.Franchisee, object: 'Pizza Planet' }],
     };
     connection.execute
+      .mockResolvedValueOnce([[], []])
       .mockResolvedValueOnce([{ insertId: 9 }, undefined])
       .mockResolvedValueOnce([[{ id: 15 }], []])
       .mockResolvedValueOnce([{ insertId: 1 }, undefined]);
@@ -101,10 +125,11 @@ describe('addUser', () => {
     const result = await DB.addUser(user);
 
     expect(bcrypt.hash).toHaveBeenCalledWith('pw', 10);
-    expect(connection.execute).toHaveBeenCalledTimes(3);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, INSERT_USER, ['Fran', 'fran@jwt.com', 'hashed-pw']);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_FRANCHISE_ID, ['Pizza Planet']);
-    expect(connection.execute).toHaveBeenNthCalledWith(3, INSERT_USER_ROLE, [9, Role.Franchisee, 15]);
+    expect(connection.execute).toHaveBeenCalledTimes(4);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['fran@jwt.com']);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER, ['Fran', 'fran@jwt.com', 'hashed-pw']);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_FRANCHISE_ID, ['Pizza Planet']);
+    expect(connection.execute).toHaveBeenNthCalledWith(4, INSERT_USER_ROLE, [9, Role.Franchisee, 15]);
     expect(result).toEqual({
       name: 'Fran',
       email: 'fran@jwt.com',
@@ -126,6 +151,7 @@ describe('addUser', () => {
       ],
     };
     connection.execute
+      .mockResolvedValueOnce([[], []])
       .mockResolvedValueOnce([{ insertId: 7 }, undefined])
       .mockResolvedValueOnce([{ insertId: 1 }, undefined])
       .mockResolvedValueOnce([[{ id: 15 }], []])
@@ -134,11 +160,12 @@ describe('addUser', () => {
     const result = await DB.addUser(user);
 
     expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
-    expect(connection.execute).toHaveBeenCalledTimes(4);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER_ROLE, [7, Role.Diner, 0]);
-    expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_FRANCHISE_ID, ['Pizza Planet']);
-    expect(connection.execute).toHaveBeenNthCalledWith(4, INSERT_USER_ROLE, [7, Role.Franchisee, 15]);
+    expect(connection.execute).toHaveBeenCalledTimes(5);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['ada@jwt.com']);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, INSERT_USER_ROLE, [7, Role.Diner, 0]);
+    expect(connection.execute).toHaveBeenNthCalledWith(4, SELECT_FRANCHISE_ID, ['Pizza Planet']);
+    expect(connection.execute).toHaveBeenNthCalledWith(5, INSERT_USER_ROLE, [7, Role.Franchisee, 15]);
     expect(result).toEqual({
       name: 'Ada',
       email: 'ada@jwt.com',
@@ -160,20 +187,22 @@ describe('addUser', () => {
       roles: [{ role: Role.Franchisee, object: 'Missing' }],
     };
     connection.execute
+      .mockResolvedValueOnce([[], []])
       .mockResolvedValueOnce([{ insertId: 9 }, undefined])
       .mockResolvedValueOnce([[], []]);
 
     await expect(DB.addUser(user)).rejects.toThrow('No ID found');
 
-    expect(connection.execute).toHaveBeenCalledTimes(2);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, INSERT_USER, ['Fran', 'fran@jwt.com', 'hashed-pw']);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_FRANCHISE_ID, ['Missing']);
+    expect(connection.execute).toHaveBeenCalledTimes(3);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['fran@jwt.com']);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER, ['Fran', 'fran@jwt.com', 'hashed-pw']);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_FRANCHISE_ID, ['Missing']);
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
 
   test('ends the connection when the user insert fails', async () => {
     const failure = new Error('user insert failed');
-    connection.execute.mockRejectedValueOnce(failure);
+    connection.execute.mockResolvedValueOnce([[], []]).mockRejectedValueOnce(failure);
     const user = {
       name: 'Ada',
       email: 'ada@jwt.com',
@@ -184,14 +213,16 @@ describe('addUser', () => {
     await expect(DB.addUser(user)).rejects.toBe(failure);
 
     expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
-    expect(connection.execute).toHaveBeenCalledTimes(1);
-    expect(connection.execute).toHaveBeenCalledWith(INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
+    expect(connection.execute).toHaveBeenCalledTimes(2);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['ada@jwt.com']);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
 
   test('ends the connection when the role insert fails', async () => {
     const failure = new Error('role insert failed');
     connection.execute
+      .mockResolvedValueOnce([[], []])
       .mockResolvedValueOnce([{ insertId: 7 }, undefined])
       .mockRejectedValueOnce(failure);
     const user = {
@@ -203,9 +234,10 @@ describe('addUser', () => {
 
     await expect(DB.addUser(user)).rejects.toBe(failure);
 
-    expect(connection.execute).toHaveBeenCalledTimes(2);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER_ROLE, [7, Role.Diner, 0]);
+    expect(connection.execute).toHaveBeenCalledTimes(3);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_EMAIL, ['ada@jwt.com']);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, INSERT_USER, ['Ada', 'ada@jwt.com', 'hashed-secret']);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, INSERT_USER_ROLE, [7, Role.Diner, 0]);
     expect(connection.end).toHaveBeenCalledTimes(1);
   });
 });
@@ -246,7 +278,7 @@ describe('getUser', () => {
 
     expect(error).toBeInstanceOf(StatusCodeError);
     expect(error).toMatchObject({ message: 'unknown user', statusCode: 404 });
-    expect(bcrypt.compare).not.toHaveBeenCalled();
+    expect(bcrypt.compare).toHaveBeenCalledWith('secret', '$2b$10$C6UzMDM.H6dfI/f/IKcEeOQ7sz0iNqXqNqXqNqXqNqXqNqXqNqXqN');
     expect(connection.execute).toHaveBeenCalledTimes(1);
     expect(connection.execute).toHaveBeenCalledWith(SELECT_USER, ['nobody@jwt.com']);
     expect(connection.end).toHaveBeenCalledTimes(1);
@@ -266,24 +298,17 @@ describe('getUser', () => {
   });
 
   test.each([undefined, '', null])(
-    'does not compare a falsy password (%p) and still returns the user',
+    'rejects a falsy password (%p) without returning the user',
     async (password) => {
-      connection.execute
-        .mockResolvedValueOnce([[userRow()], []])
-        .mockResolvedValueOnce([[{ userId: 4, role: Role.Diner, objectId: 0 }], []]);
+      connection.execute.mockResolvedValueOnce([[userRow()], []]);
 
-      const result = await DB.getUser('ada@jwt.com', password);
+      const error = await DB.getUser('ada@jwt.com', password).catch((err) => err);
 
+      expect(error).toBeInstanceOf(StatusCodeError);
+      expect(error).toMatchObject({ message: 'unknown user', statusCode: 404 });
       expect(bcrypt.compare).not.toHaveBeenCalled();
-      expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_USER, ['ada@jwt.com']);
-      expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_ROLES, [4]);
-      expect(result).toEqual({
-        id: 4,
-        name: 'Ada',
-        email: 'ada@jwt.com',
-        password: undefined,
-        roles: [{ objectId: undefined, role: Role.Diner }],
-      });
+      expect(connection.execute).toHaveBeenCalledTimes(1);
+      expect(connection.execute).toHaveBeenCalledWith(SELECT_USER, ['ada@jwt.com']);
       expect(connection.end).toHaveBeenCalledTimes(1);
     },
   );
@@ -296,7 +321,7 @@ describe('updateUser', () => {
       .mockResolvedValueOnce([[{ userId: row.id, role: Role.Diner, objectId: 0 }], []]);
   }
 
-  test('name-only update concatenates SQL and reloads getUser with an undefined email', async () => {
+  test('name-only update uses placeholders and reloads by id', async () => {
     connection.execute.mockResolvedValueOnce([{ affectedRows: 1 }, undefined]);
     queueReload();
 
@@ -305,8 +330,8 @@ describe('updateUser', () => {
     expect(bcrypt.hash).not.toHaveBeenCalled();
     expect(bcrypt.compare).not.toHaveBeenCalled();
     expect(connection.execute).toHaveBeenCalledTimes(3);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, "UPDATE user SET name='Ada' WHERE id=42", undefined);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_USER, [undefined]);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, 'UPDATE user SET name=? WHERE id=?', ['Ada', 42]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_USER_BY_ID, [42]);
     expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_ROLES, [4]);
     expect(result).toEqual({
       id: 4,
@@ -318,7 +343,7 @@ describe('updateUser', () => {
     expect(connection.end).toHaveBeenCalledTimes(2);
   });
 
-  test('updates only the email by concatenating it into SQL, then reloads via getUser', async () => {
+  test('updates only the email with placeholders, then reloads by id', async () => {
     connection.execute.mockResolvedValueOnce([{ affectedRows: 1 }, undefined]);
     queueReload(userRow({ email: 'new@jwt.com' }));
 
@@ -327,8 +352,8 @@ describe('updateUser', () => {
     expect(bcrypt.hash).not.toHaveBeenCalled();
     expect(bcrypt.compare).not.toHaveBeenCalled();
     expect(connection.execute).toHaveBeenCalledTimes(3);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, "UPDATE user SET email='new@jwt.com' WHERE id=42", undefined);
-    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_USER, ['new@jwt.com']);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, 'UPDATE user SET email=? WHERE id=?', ['new@jwt.com', 42]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_USER_BY_ID, [42]);
     expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_ROLES, [4]);
     expect(result).toEqual({
       id: 4,
@@ -340,22 +365,19 @@ describe('updateUser', () => {
     expect(connection.end).toHaveBeenCalledTimes(2);
   });
 
-  test('hashes a password-only update at cost 10 and concatenates the hash into SQL', async () => {
-    connection.execute.mockResolvedValueOnce([{ affectedRows: 1 }, undefined]);
+  test('hashes a password-only update and revokes existing sessions', async () => {
+    connection.execute
+      .mockResolvedValueOnce([{ affectedRows: 1 }, undefined])
+      .mockResolvedValueOnce([{ affectedRows: 1 }, undefined]);
     queueReload(userRow({ password: 'hashed-secret' }));
 
     const result = await DB.updateUser(42, undefined, undefined, 'secret');
 
     expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
-    expect(bcrypt.compare).toHaveBeenCalledWith('secret', 'hashed-secret');
-    expect(connection.execute).toHaveBeenCalledTimes(3);
-    expect(connection.execute).toHaveBeenNthCalledWith(
-      1,
-      "UPDATE user SET password='hashed-secret' WHERE id=42",
-      undefined,
-    );
-    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_USER, [undefined]);
-    expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_ROLES, [4]);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, 'UPDATE user SET password=? WHERE id=?', ['hashed-secret', 42]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, DELETE_AUTH_USER, [42]);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_USER_BY_ID, [42]);
+    expect(connection.execute).toHaveBeenNthCalledWith(4, SELECT_ROLES, [4]);
     expect(result).toEqual({
       id: 4,
       name: 'Ada',
@@ -366,21 +388,22 @@ describe('updateUser', () => {
     expect(connection.end).toHaveBeenCalledTimes(2);
   });
 
-  test('concatenates password, email, and name in that order, with the numeric id in WHERE', async () => {
-    connection.execute.mockResolvedValueOnce([{ affectedRows: 1 }, undefined]);
+  test('updates password, email, and name with placeholders', async () => {
+    connection.execute
+      .mockResolvedValueOnce([{ affectedRows: 1 }, undefined])
+      .mockResolvedValueOnce([{ affectedRows: 1 }, undefined]);
     queueReload(userRow({ name: 'New Name', email: 'new@jwt.com', password: 'hashed-secret' }));
 
     const result = await DB.updateUser(42, 'New Name', 'new@jwt.com', 'secret');
 
     expect(bcrypt.hash).toHaveBeenCalledWith('secret', 10);
-    expect(connection.execute).toHaveBeenCalledTimes(3);
     expect(connection.execute).toHaveBeenNthCalledWith(
       1,
-      "UPDATE user SET password='hashed-secret', email='new@jwt.com', name='New Name' WHERE id=42",
-      undefined,
+      'UPDATE user SET password=?, email=?, name=? WHERE id=?',
+      ['hashed-secret', 'new@jwt.com', 'New Name', 42],
     );
-    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_USER, ['new@jwt.com']);
-    expect(bcrypt.compare).toHaveBeenCalledWith('secret', 'hashed-secret');
+    expect(connection.execute).toHaveBeenNthCalledWith(2, DELETE_AUTH_USER, [42]);
+    expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_USER_BY_ID, [42]);
     expect(result).toEqual({
       id: 4,
       name: 'New Name',
@@ -391,7 +414,7 @@ describe('updateUser', () => {
     expect(connection.end).toHaveBeenCalledTimes(2);
   });
 
-  test('skips UPDATE when no fields are provided and still calls getUser', async () => {
+  test('skips UPDATE when no fields are provided and still reloads by id', async () => {
     queueReload();
 
     const result = await DB.updateUser(42, undefined, undefined, undefined);
@@ -399,7 +422,7 @@ describe('updateUser', () => {
     expect(bcrypt.hash).not.toHaveBeenCalled();
     expect(bcrypt.compare).not.toHaveBeenCalled();
     expect(connection.execute).toHaveBeenCalledTimes(2);
-    expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_USER, [undefined]);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, SELECT_USER_BY_ID, [42]);
     expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_ROLES, [4]);
     expect(result).toEqual({
       id: 4,
@@ -411,19 +434,15 @@ describe('updateUser', () => {
     expect(connection.end).toHaveBeenCalledTimes(2);
   });
 
-  test('keeps quote characters inside the concatenated SQL text', async () => {
+  test('passes quote characters as parameters instead of concatenating them', async () => {
     connection.execute.mockResolvedValueOnce([{ affectedRows: 1 }, undefined]);
     queueReload();
 
     await DB.updateUser(7, "O'Brien", "a'b@jwt.com", undefined);
 
     expect(connection.execute).toHaveBeenCalledTimes(3);
-    expect(connection.execute).toHaveBeenNthCalledWith(
-      1,
-      "UPDATE user SET email='a'b@jwt.com', name='O'Brien' WHERE id=7",
-      undefined,
-    );
-    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_USER, ["a'b@jwt.com"]);
+    expect(connection.execute).toHaveBeenNthCalledWith(1, 'UPDATE user SET email=?, name=? WHERE id=?', ["a'b@jwt.com", "O'Brien", 7]);
+    expect(connection.execute).toHaveBeenNthCalledWith(2, SELECT_USER_BY_ID, [7]);
     expect(connection.execute).toHaveBeenNthCalledWith(3, SELECT_ROLES, [4]);
     expect(connection.end).toHaveBeenCalledTimes(2);
   });

@@ -5,6 +5,7 @@ const { authRouter } = require('./authRouter.js');
 const { asyncHandler, StatusCodeError } = require('../endpointHelper.js');
 const metrics = require('../metrics.js');
 const logger = require('../logger.js');
+const { chaosAllowed } = require('../security.js');
 
 const orderRouter = express.Router();
 
@@ -88,7 +89,7 @@ orderRouter.put(
   '/chaos/:state',
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
-    if (req.user.isRole(Role.Admin)) {
+    if (req.user.isRole(Role.Admin) && chaosAllowed()) {
       enableChaos = req.params.state === 'true';
     }
 

@@ -4,6 +4,10 @@ const config = require('../config.js');
 const { asyncHandler } = require('../endpointHelper.js');
 const { DB, Role } = require('../database/database.js');
 const metrics = require('../metrics.js');
+const { authRateLimit, isLoginLocked, recordFailedLogin, clearFailedLogin } = require('../security.js');
+
+const JWT_SIGN_OPTIONS = { algorithm: 'HS256', expiresIn: '8h' };
+const JWT_VERIFY_OPTIONS = { algorithms: ['HS256'] };
 
 const authRouter = express.Router();
 
@@ -38,7 +42,7 @@ async function setAuthUser(req, res, next) {
     try {
       if (await DB.isLoggedIn(token)) {
         // Check the database to make sure the token is valid.
-        req.user = jwt.verify(token, config.jwtSecret);
+        req.user = jwt.verify(token, config.jwtSecret, JWT_VERIFY_OPTIONS);
         req.user.isRole = (role) => !!req.user.roles.find((r) => r.role === role);
         metrics.userActive(req.user.id);
       }
@@ -60,6 +64,7 @@ authRouter.authenticateToken = (req, res, next) => {
 // register
 authRouter.post(
   '/',
+  authRateLimit,
   asyncHandler(async (req, res) => {
     const { name, email, password } = req.body;
     if (!name || !email || !password) {
@@ -75,15 +80,25 @@ authRouter.post(
 // login
 authRouter.put(
   '/',
+  authRateLimit,
   asyncHandler(async (req, res) => {
     const { email, password } = req.body;
+    if (!email || !password) {
+      return res.status(400).json({ message: 'email and password are required' });
+    }
+    if (isLoginLocked(email)) {
+      metrics.authAttempt(false);
+      return res.status(429).json({ message: 'too many login attempts' });
+    }
     let user;
     try {
       user = await DB.getUser(email, password);
     } catch (err) {
+      recordFailedLogin(email);
       metrics.authAttempt(false);
       throw err;
     }
+    clearFailedLogin(email);
     metrics.authAttempt(true);
     const auth = await setAuth(user);
     metrics.userActive(user.id);
@@ -103,7 +118,8 @@ authRouter.delete(
 );
 
 async function setAuth(user) {
-  const token = jwt.sign(user, config.jwtSecret);
+  const payload = { id: user.id, name: user.name, email: user.email, roles: user.roles };
+  const token = jwt.sign(payload, config.jwtSecret, JWT_SIGN_OPTIONS);
   await DB.loginUser(user.id, token);
   return token;
 }

@@ -463,7 +463,7 @@ describe('getUserFranchises', () => {
       if (sql === ROLE_ID_SQL) {
         return [[{ objectId: 3 }, { objectId: 8 }], []];
       }
-      if (sql === 'SELECT id, name FROM franchise WHERE id in (3,8)') {
+      if (sql === 'SELECT id, name FROM franchise WHERE id IN (?,?)') {
         return [listed, []];
       }
       if (sql === ADMIN_SQL) {
@@ -479,7 +479,7 @@ describe('getUserFranchises', () => {
 
     expect(result).toBe(listed);
     expect(mockConnection.execute.mock.calls[0]).toEqual([ROLE_ID_SQL, [42]]);
-    expect(mockConnection.execute.mock.calls[1]).toEqual(['SELECT id, name FROM franchise WHERE id in (3,8)', undefined]);
+    expect(mockConnection.execute.mock.calls[1]).toEqual(['SELECT id, name FROM franchise WHERE id IN (?,?)', [3, 8]]);
     expect(mockConnection.execute.mock.calls[2]).toEqual([ADMIN_SQL, [3]]);
     expect(mockConnection.execute.mock.calls[3]).toEqual([REVENUE_SQL, [3]]);
     expect(mockConnection.execute.mock.calls[4]).toEqual([ADMIN_SQL, [8]]);
@@ -614,6 +614,7 @@ describe('initializeDatabase', () => {
         expect(bcrypt.hash.mock.calls).toEqual([['admin', 10]]);
         expect(connection.execute.mock.calls).toEqual([
           [SCHEMA_SQL, [config.db.connection.database]],
+          ['SELECT id FROM user WHERE email=?', ['a@jwt.com']],
           [USER_INSERT_SQL, ['常用名字', 'a@jwt.com', 'hashed-admin']],
           [USER_ROLE_INSERT_SQL, [1, 'admin', 0]],
         ]);
@@ -645,7 +646,7 @@ describe('initializeDatabase', () => {
         JSON.stringify({
           message: 'Error initializing database',
           exception: 'connect failed',
-          connection: config.db.connection,
+          host: config.db.connection.host,
         }),
       );
     });

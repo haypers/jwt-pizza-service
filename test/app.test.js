@@ -93,7 +93,7 @@ describe('HTTP shell', () => {
     });
   });
 
-  test('GET /api/docs returns version, every router doc in order, and factory/db config', async () => {
+  test('GET /api/docs returns version, every router doc in order, and factory config', async () => {
     const res = await request(app).get('/api/docs');
 
     expect(res.status).toBe(200);
@@ -101,7 +101,7 @@ describe('HTTP shell', () => {
     expect(res.body).toEqual({
       version: version.version,
       endpoints: [...authRouter.docs, ...userRouter.docs, ...orderRouter.docs, ...franchiseRouter.docs],
-      config: { factory: config.factory.url, db: config.db.connection.host },
+      config: { factory: config.factory.url },
     });
   });
 
@@ -120,27 +120,35 @@ describe('HTTP shell', () => {
     }
   });
 
-  test('CORS uses the Origin header when present', async () => {
+  test('CORS uses an allowlisted Origin header when present', async () => {
+    const res = await request(app).get('/').set('Origin', 'https://pizza.ofthegoverned.com');
+
+    expect(res.status).toBe(200);
+    expect(res.headers['access-control-allow-origin']).toBe('https://pizza.ofthegoverned.com');
+    expect(res.headers['access-control-allow-methods']).toBe('GET, POST, PUT, DELETE, OPTIONS');
+    expect(res.headers['access-control-allow-headers']).toBe('Content-Type, Authorization');
+    expect(res.headers['access-control-allow-credentials']).toBe('true');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['x-frame-options']).toBe('DENY');
+  });
+
+  test('CORS does not reflect an unknown Origin', async () => {
     const res = await request(app).get('/').set('Origin', 'https://pizza.example');
 
     expect(res.status).toBe(200);
-    expect(res.headers['access-control-allow-origin']).toBe('https://pizza.example');
-    expect(res.headers['access-control-allow-methods']).toBe('GET, POST, PUT, DELETE');
-    expect(res.headers['access-control-allow-headers']).toBe('Content-Type, Authorization');
-    expect(res.headers['access-control-allow-credentials']).toBe('true');
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
   });
 
-  test('CORS falls back to * when Origin is absent', async () => {
+  test('CORS does not fall back to * when Origin is absent', async () => {
     const res = await request(app).get('/api/missing');
 
     expect(res.status).toBe(404);
-    expect(res.headers['access-control-allow-origin']).toBe('*');
-    expect(res.headers['access-control-allow-methods']).toBe('GET, POST, PUT, DELETE');
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    expect(res.headers['access-control-allow-methods']).toBe('GET, POST, PUT, DELETE, OPTIONS');
     expect(res.headers['access-control-allow-headers']).toBe('Content-Type, Authorization');
-    expect(res.headers['access-control-allow-credentials']).toBe('true');
   });
 
-  test('error handler writes status, message, and stack, then calls next', async () => {
+  test('error handler writes status and message without a stack, then calls next', async () => {
     const err = new StatusCodeError('menu unavailable', 503);
     DB.getMenu.mockRejectedValue(err);
     const afterError = [];
@@ -154,7 +162,7 @@ describe('HTTP shell', () => {
 
       expect(res.status).toBe(503);
       expect(res.headers['content-type']).toMatch(/application\/json/);
-      expect(res.body).toEqual({ message: 'menu unavailable', stack: err.stack });
+      expect(res.body).toEqual({ message: 'menu unavailable' });
       expect(afterError).toEqual([{ headersSent: true, statusCode: 503 }]);
     } finally {
       removeProbe();
@@ -169,7 +177,7 @@ describe('HTTP shell', () => {
 
     expect(res.status).toBe(500);
     expect(res.headers['content-type']).toMatch(/application\/json/);
-    expect(res.body).toEqual({ message: 'database offline', stack: err.stack });
+    expect(res.body).toEqual({ message: 'database offline' });
   });
 
   test('error handler ignores err.status when statusCode is absent', async () => {
@@ -181,7 +189,7 @@ describe('HTTP shell', () => {
 
     expect(res.status).toBe(500);
     expect(res.headers['content-type']).toMatch(/application\/json/);
-    expect(res.body).toEqual({ message: 'teapot', stack: err.stack });
+    expect(res.body).toEqual({ message: 'teapot' });
   });
 
   test('invalid JSON reaches the error handler with the parser statusCode', async () => {
@@ -191,7 +199,6 @@ describe('HTTP shell', () => {
     expect(res.headers['content-type']).toMatch(/application\/json/);
     expect(res.body).toEqual({
       message: "Expected property name or '}' in JSON at position 1 (line 1 column 2)",
-      stack: expect.stringContaining("SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)"),
     });
   });
 });
@@ -293,12 +300,13 @@ describe('tableCreateStatements', () => {
     expect(tableCreateStatements).toEqual([
       `CREATE TABLE IF NOT EXISTS auth (
     token VARCHAR(512) PRIMARY KEY,
-    userId INT NOT NULL
+    userId INT NOT NULL,
+    INDEX (userId)
   )`,
       `CREATE TABLE IF NOT EXISTS user (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
-    email VARCHAR(255) NOT NULL,
+    email VARCHAR(255) NOT NULL UNIQUE,
     password VARCHAR(255) NOT NULL
   )`,
       `CREATE TABLE IF NOT EXISTS menu (

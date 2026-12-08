@@ -5,6 +5,13 @@ const { StatusCodeError } = require('../endpointHelper.js');
 const { Role } = require('../model/model.js');
 const dbModel = require('./dbModel.js');
 const logger = require('../logger.js');
+const { pageLimit } = require('../security.js');
+
+const DUMMY_PASSWORD_HASH = '$2b$10$C6UzMDM.H6dfI/f/IKcEeOQ7sz0iNqXqNqXqNqXqNqXqNqXqNqXqN';
+const ID_LOOKUP = {
+  menu: new Set(['id']),
+  franchise: new Set(['id', 'name']),
+};
 class DB {
   constructor() {
     this.initialized = this.initializeDatabase();
@@ -33,6 +40,11 @@ class DB {
   async addUser(user) {
     const connection = await this.getConnection();
     try {
+      const existing = await this.query(connection, `SELECT id FROM user WHERE email=?`, [user.email]);
+      if (existing.length > 0) {
+        throw new StatusCodeError('email already registered', 409);
+      }
+
       const hashedPassword = await bcrypt.hash(user.password, 10);
 
       const userResult = await this.query(connection, `INSERT INTO user (name, email, password) VALUES (?, ?, ?)`, [user.name, user.email, hashedPassword]);
@@ -61,51 +73,75 @@ class DB {
     try {
       const userResult = await this.query(connection, `SELECT * FROM user WHERE email=?`, [email]);
       const user = userResult[0];
-      if (!user || (password && !(await bcrypt.compare(password, user.password)))) {
+      const hash = user?.password ?? DUMMY_PASSWORD_HASH;
+      const matches = Boolean(password) && (await bcrypt.compare(password, hash));
+      if (!user || !matches) {
         throw new StatusCodeError('unknown user', 404);
       }
 
-      const roleResult = await this.query(connection, `SELECT * FROM userRole WHERE userId=?`, [user.id]);
-      const roles = roleResult.map((r) => {
-        return { objectId: r.objectId || undefined, role: r.role };
-      });
-
-      return { ...user, roles: roles, password: undefined };
+      return this.withRoles(connection, user);
     } finally {
       connection.end();
     }
+  }
+
+  async getUserById(userId) {
+    const connection = await this.getConnection();
+    try {
+      const userResult = await this.query(connection, `SELECT * FROM user WHERE id=?`, [userId]);
+      const user = userResult[0];
+      if (!user) {
+        throw new StatusCodeError('unknown user', 404);
+      }
+      return this.withRoles(connection, user);
+    } finally {
+      connection.end();
+    }
+  }
+
+  async withRoles(connection, user) {
+    const roleResult = await this.query(connection, `SELECT * FROM userRole WHERE userId=?`, [user.id]);
+    const roles = roleResult.map((r) => {
+      return { objectId: r.objectId || undefined, role: r.role };
+    });
+    return { ...user, roles: roles, password: undefined };
   }
 
   async updateUser(userId, name, email, password) {
     const connection = await this.getConnection();
     try {
+      const assignments = [];
       const params = [];
       if (password) {
-        const hashedPassword = await bcrypt.hash(password, 10);
-        params.push(`password='${hashedPassword}'`);
+        assignments.push('password=?');
+        params.push(await bcrypt.hash(password, 10));
       }
       if (email) {
-        params.push(`email='${email}'`);
+        assignments.push('email=?');
+        params.push(email);
       }
       if (name) {
-        params.push(`name='${name}'`);
+        assignments.push('name=?');
+        params.push(name);
       }
-      if (params.length > 0) {
-        const query = `UPDATE user SET ${params.join(', ')} WHERE id=${userId}`;
-        await this.query(connection, query);
+      if (assignments.length > 0) {
+        params.push(userId);
+        await this.query(connection, `UPDATE user SET ${assignments.join(', ')} WHERE id=?`, params);
       }
-      return this.getUser(email, password);
+      if (password) {
+        await this.query(connection, `DELETE FROM auth WHERE userId=?`, [userId]);
+      }
     } finally {
       connection.end();
     }
+    return this.getUserById(userId);
   }
 
   async getUsers(page = 1, limit = 10, nameFilter = '*') {
     const connection = await this.getConnection();
-    const pageNumber = Number(page);
-    const limitNumber = Number(limit);
+    const { page: pageNumber, limit: limitNumber } = pageLimit(page, limit);
     const offset = this.getOffset(pageNumber, limitNumber);
-    const filter = nameFilter.replace(/\*/g, '%');
+    const filter = String(nameFilter ?? '*').replace(/\*/g, '%');
 
     try {
       let users = await this.query(connection, `SELECT id, name, email FROM user WHERE name LIKE ? LIMIT ${limitNumber + 1} OFFSET ${offset}`, [filter]);
@@ -173,7 +209,8 @@ class DB {
   async getOrders(user, page = 1) {
     const connection = await this.getConnection();
     try {
-      const offset = this.getOffset(page, config.db.listPerPage);
+      const { page: pageNumber } = pageLimit(page, config.db.listPerPage);
+      const offset = this.getOffset(pageNumber, config.db.listPerPage);
       const orders = await this.query(connection, `SELECT id, franchiseId, storeId, date FROM dinerOrder WHERE dinerId=? LIMIT ${offset},${config.db.listPerPage}`, [user.id]);
       for (const order of orders) {
         let items = await this.query(connection, `SELECT id, menuId, description, price FROM orderItem WHERE orderId=?`, [order.id]);
@@ -188,13 +225,26 @@ class DB {
   async addDinerOrder(user, order) {
     const connection = await this.getConnection();
     try {
+      const items = Array.isArray(order.items) ? order.items : [];
+      if (items.length === 0) {
+        throw new StatusCodeError('order requires items', 400);
+      }
+
       const orderResult = await this.query(connection, `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())`, [user.id, order.franchiseId, order.storeId]);
       const orderId = orderResult.insertId;
-      for (const item of order.items) {
-        const menuId = await this.getID(connection, 'id', item.menuId, 'menu');
-        await this.query(connection, `INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)`, [orderId, menuId, item.description, item.price]);
+      const pricedItems = [];
+      for (const item of items) {
+        const menuRows = await this.query(connection, `SELECT id, description, price FROM menu WHERE id=?`, [item.menuId]);
+        if (menuRows.length === 0) {
+          throw new Error('No ID found');
+        }
+        const menuItem = menuRows[0];
+        const price = Number(menuItem.price);
+        const description = menuItem.description;
+        await this.query(connection, `INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)`, [orderId, menuItem.id, description, price]);
+        pricedItems.push({ menuId: menuItem.id, description, price });
       }
-      return { ...order, id: orderId };
+      return { ...order, items: pricedItems, id: orderId };
     } finally {
       connection.end();
     }
@@ -245,16 +295,16 @@ class DB {
 
   async getFranchises(authUser, page = 0, limit = 10, nameFilter = '*') {
     const connection = await this.getConnection();
-
-    const offset = page * limit;
-    nameFilter = nameFilter.replace(/\*/g, '%');
+    const { page: pageNumber, limit: limitNumber } = pageLimit(page, limit, { defaultPage: 0, minPage: 0 });
+    const offset = pageNumber * limitNumber;
+    nameFilter = String(nameFilter ?? '*').replace(/\*/g, '%');
 
     try {
-      let franchises = await this.query(connection, `SELECT id, name FROM franchise WHERE name LIKE ? LIMIT ${limit + 1} OFFSET ${offset}`, [nameFilter]);
+      let franchises = await this.query(connection, `SELECT id, name FROM franchise WHERE name LIKE ? LIMIT ${limitNumber + 1} OFFSET ${offset}`, [nameFilter]);
 
-      const more = franchises.length > limit;
+      const more = franchises.length > limitNumber;
       if (more) {
-        franchises = franchises.slice(0, limit);
+        franchises = franchises.slice(0, limitNumber);
       }
 
       for (const franchise of franchises) {
@@ -278,8 +328,12 @@ class DB {
         return [];
       }
 
-      franchiseIds = franchiseIds.map((v) => v.objectId);
-      const franchises = await this.query(connection, `SELECT id, name FROM franchise WHERE id in (${franchiseIds.join(',')})`);
+      franchiseIds = franchiseIds.map((v) => Number(v.objectId)).filter((id) => Number.isFinite(id));
+      if (franchiseIds.length === 0) {
+        return [];
+      }
+      const placeholders = franchiseIds.map(() => '?').join(',');
+      const franchises = await this.query(connection, `SELECT id, name FROM franchise WHERE id IN (${placeholders})`, franchiseIds);
       for (const franchise of franchises) {
         await this.getFranchise(franchise);
       }
@@ -322,7 +376,12 @@ class DB {
   }
 
   getOffset(currentPage = 1, listPerPage) {
-    return (currentPage - 1) * [listPerPage];
+    const page = Number(currentPage);
+    const size = Number(listPerPage);
+    if (!Number.isFinite(page) || !Number.isFinite(size)) {
+      return 0;
+    }
+    return Math.max(0, (page - 1) * size);
   }
 
   getTokenSignature(token) {
@@ -340,6 +399,9 @@ class DB {
   }
 
   async getID(connection, key, value, table) {
+    if (!ID_LOOKUP[table]?.has(key)) {
+      throw new Error('No ID found');
+    }
     const [rows] = await connection.execute(`SELECT id FROM ${table} WHERE ${key}=?`, [value]);
     if (rows.length > 0) {
       return rows[0].id;
@@ -393,7 +455,7 @@ class DB {
         connection.end();
       }
     } catch (err) {
-      console.error(JSON.stringify({ message: 'Error initializing database', exception: err.message, connection: config.db.connection }));
+      console.error(JSON.stringify({ message: 'Error initializing database', exception: err.message, host: config.db.connection.host }));
     }
   }
 

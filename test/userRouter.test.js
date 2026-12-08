@@ -55,7 +55,7 @@ function bearer(token) {
 }
 
 function tokenPayload(user) {
-  return { ...user, iat: expect.any(Number) };
+  return { ...user, iat: expect.any(Number), exp: expect.any(Number) };
 }
 
 function expectNoUserDbAccess() {

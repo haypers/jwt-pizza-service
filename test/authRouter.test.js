@@ -56,7 +56,7 @@ function createApp(options = {}) {
 const wrongSecret = 'definitely-not-the-service-secret';
 
 function signedPayload(user) {
-  return { ...user, iat: expect.any(Number) };
+  return { ...user, iat: expect.any(Number), exp: expect.any(Number) };
 }
 
 function tokenSignedWithWrongSecret(user = registeredUser) {
@@ -217,19 +217,13 @@ describe('PUT / login', () => {
     expect(DB.loginUser).not.toHaveBeenCalled();
   });
 
-  test('does not require email or password and still logs in when getUser resolves', async () => {
-    DB.getUser.mockResolvedValue(adminUser);
-
+  test('requires email and password', async () => {
     const response = await request(app).put('/').send({});
 
-    expect(response.status).toBe(200);
-    expect(response.body.user).toEqual(adminUser);
-    expect(jwt.verify(response.body.token, config.jwtSecret)).toEqual(signedPayload(adminUser));
-    expect(DB.getUser).toHaveBeenCalledTimes(1);
-    expect(DB.getUser).toHaveBeenCalledWith(undefined, undefined);
-    expect(DB.loginUser).toHaveBeenCalledTimes(1);
-    expect(DB.loginUser).toHaveBeenCalledWith(adminUser.id, response.body.token);
-    expect(DB.addUser).not.toHaveBeenCalled();
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ message: 'email and password are required' });
+    expect(DB.getUser).not.toHaveBeenCalled();
+    expect(DB.loginUser).not.toHaveBeenCalled();
   });
 });
 
